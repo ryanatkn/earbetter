@@ -276,7 +276,7 @@ test('starts with the duty, depth, and waveform', () => {
 		)
 	);
 	const swing = audio.gains[3]!;
-	// half the tone level, turned up to the loudness of the default duty
+	// half the tone level, turned up to the loudness of the reference duty
 	assert.strictEqual(
 		swing.gain.setValueAtTime.mock.calls[0]![0],
 		0.25 * to_pulse_gate_level(48000, DEFAULT_PULSE_RATE, 0.25, 0.5)

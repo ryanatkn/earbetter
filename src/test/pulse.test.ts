@@ -19,8 +19,10 @@ import {
 	PulseSharpness,
 	PULSE_SWELL_EXPONENT_MAX,
 	type PulseSwellWave,
+	DEFAULT_PULSE_DUTY,
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_WIDTHS,
+	PULSE_DUTY_LEVEL_REFERENCE,
 	PULSE_WIDTH_LEVEL_MAX,
 	to_pulse_gate_level,
 	to_pulse_loudness,
@@ -364,9 +366,9 @@ describe('create_pulse_pip_shape', () => {
 });
 
 describe('create_pulse_gate_shape', () => {
-	test('is on for half of a period by default', () => {
-		assert.strictEqual(create_pulse_gate_shape(48000, 40).length, 600);
-		assert.strictEqual(create_pulse_gate_shape(48000, 100).length, 240);
+	test('is on for the default duty', () => {
+		assert.strictEqual(create_pulse_gate_shape(48000, 40).length, 1200 * DEFAULT_PULSE_DUTY);
+		assert.strictEqual(create_pulse_gate_shape(48000, 100).length, 480 * DEFAULT_PULSE_DUTY);
 	});
 
 	test('reaches a sliver of a period at either end of the duty', () => {
@@ -503,8 +505,12 @@ describe('to_pulse_gate_level', () => {
 		return sum / gate.length;
 	};
 
-	test('is exactly 1 at the default duty', () => {
-		assert.strictEqual(to_pulse_gate_level(48000, 40, 0.5, 1), 1);
+	test('is exactly 1 at the reference duty', () => {
+		assert.strictEqual(to_pulse_gate_level(48000, 40, PULSE_DUTY_LEVEL_REFERENCE, 1), 1);
+	});
+
+	test('turns up the default duty, which is on for less than the reference', () => {
+		assert.isAbove(to_pulse_gate_level(48000, 40, DEFAULT_PULSE_DUTY, 1), 1);
 	});
 
 	const cases: Array<[duty: number, depth: number]> = [
@@ -513,7 +519,7 @@ describe('to_pulse_gate_level', () => {
 		[0.1, 0.5],
 		[0.99, 0.3]
 	];
-	test.each(cases)('keeps the power of the default duty at %f with depth %f', (duty, depth) => {
+	test.each(cases)('keeps the power of the reference duty at %f with depth %f', (duty, depth) => {
 		const reference = gated_power(0.5, depth, 1);
 		const power = gated_power(duty, depth, to_pulse_gate_level(48000, 40, duty, depth));
 		assert_close(power / reference, 1, 0.01);
@@ -833,7 +839,12 @@ describe('start_pulse', () => {
 
 	test('gated_tone switches a carrier on and off with a looping gate', () => {
 		const audio = create_fake_pulse_audio(48000);
-		start_pulse(audio.ac, { sound: 'gated_tone', rate: 40, pitch: 57 });
+		start_pulse(audio.ac, {
+			sound: 'gated_tone',
+			rate: 40,
+			pitch: 57,
+			duty: PULSE_DUTY_LEVEL_REFERENCE
+		});
 		assert.strictEqual(audio.oscillators.length, 1);
 		const carrier = audio.oscillators[0]!;
 		assert.deepEqual(carrier.frequency.setValueAtTime.mock.calls, [[220, 0]]);
@@ -851,7 +862,11 @@ describe('start_pulse', () => {
 		assert.deepEqual(gate.connect.mock.calls, [[swing]]);
 		assert.deepEqual(
 			gate.buffer!.samples,
-			create_pulse_train_samples(48000, 40, create_pulse_gate_shape(48000, 40))
+			create_pulse_train_samples(
+				48000,
+				40,
+				create_pulse_gate_shape(48000, 40, PULSE_DUTY_LEVEL_REFERENCE)
+			)
 		);
 	});
 
@@ -1029,7 +1044,12 @@ describe('start_pulse', () => {
 
 	test('gated_tone rests at the floor of the depth', () => {
 		const audio = create_fake_pulse_audio();
-		start_pulse(audio.ac, { sound: 'gated_tone', rate: 40, depth: 0.25 });
+		start_pulse(audio.ac, {
+			sound: 'gated_tone',
+			rate: 40,
+			depth: 0.25,
+			duty: PULSE_DUTY_LEVEL_REFERENCE
+		});
 		const [, envelope, , swing] = audio.gains;
 		assert.ok(envelope && swing);
 		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL / 4, 0]]);

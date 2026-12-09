@@ -220,7 +220,17 @@ export const PulseDuty = s.flavor(
 );
 export type PulseDuty = s.Infer<typeof PulseDuty>;
 
-export const DEFAULT_PULSE_DUTY: PulseDuty = 0.5;
+/**
+ * A quarter on, because brain responses that follow the rate are reported to be stronger
+ * for shapes with a longer quiet stretch than an even half on and half off.
+ */
+export const DEFAULT_PULSE_DUTY: PulseDuty = 0.25; // TODO tune, the studies give a direction and not a value
+
+/**
+ * The duty whose loudness every duty is leveled to, see `to_pulse_gate_level`.
+ * Half on is the even gate that `PULSE_TONE_LEVEL` balances against the other sounds.
+ */
+export const PULSE_DUTY_LEVEL_REFERENCE: PulseDuty = 0.5;
 
 /**
  * How far the loudness of a modulated sound dips each pulse, see `pulse_sound_has_depth`.
@@ -1286,7 +1296,7 @@ const to_gate_power = (shape: Float32Array, period: number, depth: PulseDepth): 
 };
 
 /**
- * The level that gives a `gated_tone` at `duty` the loudness it has at `DEFAULT_PULSE_DUTY`,
+ * The level that gives a `gated_tone` at `duty` the loudness it has at `PULSE_DUTY_LEVEL_REFERENCE`,
  * capped at `PULSE_WIDTH_LEVEL_MAX`, so the width changes the character of the sound
  * and not its volume, like `create_pulse_train_loop` does for the train sounds.
  * The tone sits where hearing is about evenly sensitive around it,
@@ -1302,12 +1312,12 @@ export const to_pulse_gate_level = (
 	duty: PulseDuty,
 	depth: PulseDepth
 ): number => {
-	if (duty === DEFAULT_PULSE_DUTY) return 1;
+	if (duty === PULSE_DUTY_LEVEL_REFERENCE) return 1;
 	const period = sample_rate / rate;
 	const power = to_gate_power(create_pulse_gate_shape(sample_rate, rate, duty), period, depth);
 	if (power <= 0) return 1;
 	const reference = to_gate_power(
-		create_pulse_gate_shape(sample_rate, rate, DEFAULT_PULSE_DUTY),
+		create_pulse_gate_shape(sample_rate, rate, PULSE_DUTY_LEVEL_REFERENCE),
 		period,
 		depth
 	);
