@@ -17,16 +17,6 @@ Feedback is super welcome,
 please open any [discussions](https://github.com/ryanatkn/earbetter/discussions)
 or issues.
 
-## Usage
-
-```bash
-npm i -D @ryanatkn/earbetter
-```
-
-```ts
-import Piano from '@ryanatkn/earbetter/Piano.svelte';
-```
-
 ## About
 
 In 2016 I made a simple ear trainer named
@@ -84,6 +74,7 @@ for additional things like deploying - see below for more.
 > (we recommend [WSL](https://docs.microsoft.com/en-us/windows/wsl/about))
 
 ```bash
+npm i
 gro dev # npm i -g @fuzdev/gro
 ```
 

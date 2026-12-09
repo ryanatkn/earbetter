@@ -1,6 +1,7 @@
 {
   "name": "@ryanatkn/earbetter",
   "version": "0.0.1",
+  "private": true,
   "description": "ear trainer and tools for playing and programming music and audio",
   "glyph": "🦜",
   "logo": "logo.svg",
