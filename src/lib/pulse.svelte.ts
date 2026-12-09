@@ -3,14 +3,25 @@ import * as s from '@fuzdev/fuz_schema/schema.ts';
 import type { GetAudioContext } from './audio_context.ts';
 import { DEFAULT_VOLUME, type Volume } from './audio_helpers.ts';
 import {
+	DEFAULT_PULSE_DEPTH,
+	DEFAULT_PULSE_DUTY,
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_RATE,
 	DEFAULT_PULSE_SOUND,
+	DEFAULT_PULSE_WAVEFORM,
+	DEFAULT_PULSE_WIDTHS,
+	pulse_sound_is_train,
+	to_pulse_width_range,
+	PulseDepth,
+	PulseDuty,
 	PulsePitch,
 	PulseRate,
 	PulseSound,
+	PulseWaveform,
+	PulseWidth,
 	start_pulse,
-	type PulseVoice
+	type PulseVoice,
+	type PulseWidthRange
 } from './pulse.ts';
 import { load_from_storage, set_in_storage } from './storage.ts';
 
@@ -18,7 +29,14 @@ import { load_from_storage, set_in_storage } from './storage.ts';
 export const PulseData = s.strip_object({
 	rate: s.with_default(PulseRate, DEFAULT_PULSE_RATE),
 	sound: s.with_default(PulseSound, DEFAULT_PULSE_SOUND),
-	pitch: s.with_default(PulsePitch, DEFAULT_PULSE_PITCH)
+	pitch: s.with_default(PulsePitch, DEFAULT_PULSE_PITCH),
+	// each train sound keeps its own width, see `DEFAULT_PULSE_WIDTHS`
+	click_width: s.with_default(PulseWidth, DEFAULT_PULSE_WIDTHS.click),
+	soft_click_width: s.with_default(PulseWidth, DEFAULT_PULSE_WIDTHS.soft_click),
+	pip_width: s.with_default(PulseWidth, DEFAULT_PULSE_WIDTHS.pip),
+	duty: s.with_default(PulseDuty, DEFAULT_PULSE_DUTY),
+	depth: s.with_default(PulseDepth, DEFAULT_PULSE_DEPTH),
+	waveform: s.with_default(PulseWaveform, DEFAULT_PULSE_WAVEFORM)
 });
 export type PulseData = s.Infer<typeof PulseData>;
 
@@ -56,10 +74,8 @@ export class Pulse {
 	 * like the `null` of a cleared number input or a typed value that's out of range.
 	 */
 	set rate(value: PulseRate) {
-		const parsed = s.parse(PulseRate, value);
-		if (!parsed.ok || parsed.value === this.data.rate) return;
-		this.data = { ...this.data, rate: parsed.value };
-		this.#voice?.set_rate(parsed.value);
+		const parsed = this.#assign('rate', PulseRate, value);
+		if (parsed !== null) this.#voice?.set_rate(parsed);
 	}
 
 	get sound(): PulseSound {
@@ -81,10 +97,84 @@ export class Pulse {
 	 * Ignores values that aren't a valid `PulsePitch`, like the setter of `rate`.
 	 */
 	set pitch(value: PulsePitch) {
-		const parsed = s.parse(PulsePitch, value);
-		if (!parsed.ok || parsed.value === this.data.pitch) return;
-		this.data = { ...this.data, pitch: parsed.value };
-		this.#voice?.set_pitch(parsed.value);
+		const parsed = this.#assign('pitch', PulsePitch, value);
+		if (parsed !== null) this.#voice?.set_pitch(parsed);
+	}
+
+	/**
+	 * The width of the current sound, which each train sound keeps its own of,
+	 * or `null` for the sounds that aren't a train, see `pulse_sound_is_train`.
+	 */
+	get width(): PulseWidth | null {
+		const { sound } = this.data;
+		return pulse_sound_is_train(sound) ? this.data[`${sound}_width`] : null;
+	}
+	/**
+	 * Sets the width of the current sound, ignoring it for a sound that isn't a train
+	 * and ignoring values that aren't a valid `PulseWidth`, like the setter of `rate`.
+	 */
+	set width(value: PulseWidth | null) {
+		const { sound } = this.data;
+		if (!pulse_sound_is_train(sound)) return;
+		const parsed = this.#assign(`${sound}_width`, PulseWidth, value);
+		if (parsed !== null) this.#voice?.set_width(parsed);
+	}
+
+	/**
+	 * The widths that change how the current sound sounds at the current rate,
+	 * or `null` for the sounds that aren't a train.
+	 */
+	get width_range(): PulseWidthRange | null {
+		const { sound, rate } = this.data;
+		return pulse_sound_is_train(sound) ? to_pulse_width_range(sound, rate) : null;
+	}
+
+	/**
+	 * The width of `gated_tone`, as a share of each period.
+	 */
+	get duty(): PulseDuty {
+		return this.data.duty;
+	}
+	/**
+	 * Ignores values that aren't a valid `PulseDuty`, like the setter of `rate`.
+	 */
+	set duty(value: PulseDuty) {
+		const parsed = this.#assign('duty', PulseDuty, value);
+		if (parsed !== null) this.#voice?.set_duty(parsed);
+	}
+
+	get depth(): PulseDepth {
+		return this.data.depth;
+	}
+	/**
+	 * Ignores values that aren't a valid `PulseDepth`, like the setter of `rate`.
+	 */
+	set depth(value: PulseDepth) {
+		const parsed = this.#assign('depth', PulseDepth, value);
+		if (parsed !== null) this.#voice?.set_depth(parsed);
+	}
+
+	get waveform(): PulseWaveform {
+		return this.data.waveform;
+	}
+	set waveform(value: PulseWaveform) {
+		const parsed = this.#assign('waveform', PulseWaveform, value);
+		if (parsed !== null) this.#voice?.set_waveform(parsed);
+	}
+
+	/**
+	 * Parses `value` and saves it at `key` if it's valid and changed.
+	 * @returns the parsed value if it was saved, otherwise `null`
+	 */
+	#assign<K extends keyof PulseData>(
+		key: K,
+		schema: s.Schema<PulseData[K]>,
+		value: unknown
+	): PulseData[K] | null {
+		const parsed = s.parse(schema, value);
+		if (!parsed.ok || parsed.value === this.data[key]) return null;
+		this.data = { ...this.data, [key]: parsed.value };
+		return parsed.value;
 	}
 
 	// a plain field, not state, because nothing renders from it
@@ -131,6 +221,10 @@ export class Pulse {
 			sound: this.sound,
 			rate: this.rate,
 			pitch: this.pitch,
+			width: this.width ?? undefined,
+			duty: this.duty,
+			depth: this.depth,
+			waveform: this.waveform,
 			volume: this.#volume
 		});
 	};
@@ -139,6 +233,19 @@ export class Pulse {
 		if (!this.#voice) return;
 		this.#voice.stop();
 		this.#voice = null;
+	};
+
+	/**
+	 * Returns every setting to its default, keeping the volume, which belongs to the owner.
+	 * Clears the stored data instead of storing the defaults, so later defaults apply.
+	 * A playing pulse keeps playing with the defaults.
+	 */
+	reset = (): void => {
+		const playing = this.playing;
+		this.stop();
+		this.#data = s.parse_or_throw(PulseData, {});
+		set_in_storage(this.storage_key, undefined);
+		if (playing) this.start();
 	};
 
 	toggle = (): void => {

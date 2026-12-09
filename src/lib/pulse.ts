@@ -1,6 +1,6 @@
 import * as s from '@fuzdev/fuz_schema/schema.ts';
 import { noop } from '@fuzdev/fuz_util/function.ts';
-import { round } from '@fuzdev/fuz_util/maths.ts';
+import { clamp, round } from '@fuzdev/fuz_util/maths.ts';
 
 import {
 	DEFAULT_VOLUME,
@@ -49,18 +49,215 @@ export const DEFAULT_PULSE_SOUND: PulseSound = 'click';
 /**
  * The sounds rendered as a train of identical short shapes, one per pulse.
  */
-type PulseTrainSound = 'click' | 'soft_click' | 'pip';
+export type PulseTrainSound = 'click' | 'soft_click' | 'pip';
 
 /**
  * The sounds made by modulating the loudness of a continuous carrier.
  */
-type PulseModulatedSound = Exclude<PulseSound, PulseTrainSound>;
+export type PulseModulatedSound = Exclude<PulseSound, PulseTrainSound>;
 
 /**
- * Whether `sound` is made from a tone, so `PulsePitch` affects it.
+ * Whether `sound` is a train of short shapes, so `PulseWidth` sets their length.
+ */
+export const pulse_sound_is_train = (sound: PulseSound): sound is PulseTrainSound =>
+	sound === 'click' || sound === 'soft_click' || sound === 'pip';
+
+/**
+ * Whether `sound` is made from a tone, so `PulsePitch` and `PulseWaveform` affect it.
  */
 export const pulse_sound_is_pitched = (sound: PulseSound): boolean =>
 	sound === 'pip' || sound === 'tone' || sound === 'gated_tone';
+
+/**
+ * Whether `sound` modulates the loudness of a carrier, so `PulseDepth` affects it.
+ */
+export const pulse_sound_has_depth = (sound: PulseSound): sound is PulseModulatedSound =>
+	!pulse_sound_is_train(sound);
+
+/**
+ * About a sample at the common sample rates, 48 kHz and 44.1 kHz.
+ * A click can't be shorter than a sample, only quieter, so narrower widths would act like volume.
+ */
+export const PULSE_WIDTH_MIN = 0.02;
+/**
+ * A period at `PULSE_RATE_MIN`, so a click can span nearly all of one at every rate.
+ */
+export const PULSE_WIDTH_MAX = 1000;
+
+/**
+ * How many significant digits a `PulseWidth` keeps, so its precision scales with its size
+ * like the logarithmic slider that sets it.
+ */
+const PULSE_WIDTH_DIGITS = 4;
+
+const round_significant = (v: number, digits: number): number => {
+	if (v === 0) return 0;
+	return round(v, Math.max(0, digits - 1 - Math.floor(Math.log10(Math.abs(v)))));
+};
+
+/**
+ * The length of each pulse of a train sound in milliseconds, see `pulse_sound_is_train`.
+ * Where it sounds depends on the sound and rate, see `to_pulse_width_range`.
+ */
+export const PulseWidth = s.flavor(
+	s.pipe(
+		s.number,
+		s.min_value(PULSE_WIDTH_MIN),
+		s.max_value(PULSE_WIDTH_MAX),
+		s.transform((v: number) => round_significant(v, PULSE_WIDTH_DIGITS))
+	),
+	'PulseWidth'
+);
+export type PulseWidth = s.Infer<typeof PulseWidth>;
+
+/**
+ * Below this a pip holds too little of its tone to be heard,
+ * because it starts at the wave's zero crossing.
+ */
+export const PULSE_PIP_WIDTH_MIN = 0.1;
+
+/**
+ * Above this a soft click is so smooth that nearly all its energy is below a few hundred Hz,
+ * which small speakers barely play, even turned up to the loudness of its default width.
+ */
+export const PULSE_SOFT_CLICK_WIDTH_MAX = 3; // TODO tuned by ear on small speakers, headphones carry it further
+
+export interface PulseWidthRange {
+	min: PulseWidth;
+	max: PulseWidth;
+	/**
+	 * Whether widths past the middle of the range mirror the ones below it,
+	 * so the gap between pulses narrows from the middle up as the pulse narrows from it down.
+	 */
+	mirrored: boolean;
+}
+
+/**
+ * The widths that change how `sound` sounds at `rate`, in milliseconds.
+ * Widths outside it are moved into it when rendering.
+ *
+ * - a `click` stops short of a period by the narrowest width, because at a full period
+ *   it's a constant offset with no sound; past half a period the gaps become the pulses,
+ *   down to a gap as narrow as the narrowest click
+ * - a `soft_click` is at most `PULSE_SOFT_CLICK_WIDTH_MAX`, and at most a period
+ * - a `pip` is at most a period, so pulses never overlap
+ */
+export const to_pulse_width_range = (sound: PulseTrainSound, rate: PulseRate): PulseWidthRange => {
+	const period = 1000 / rate;
+	const max =
+		sound === 'click'
+			? period - PULSE_WIDTH_MIN
+			: sound === 'soft_click'
+				? Math.min(PULSE_SOFT_CLICK_WIDTH_MAX, period)
+				: period;
+	return {
+		min: sound === 'pip' ? PULSE_PIP_WIDTH_MIN : PULSE_WIDTH_MIN,
+		max: Math.min(PULSE_WIDTH_MAX, max),
+		mirrored: sound === 'click'
+	};
+};
+
+/**
+ * Converts a width to a slider position from 0 to 1, logarithmic because a change
+ * to a short width is heard more than one to a long width.
+ * A mirrored range is logarithmic in the width up to its middle and in the gap past it,
+ * so the narrowest gaps get as much of the slider as the narrowest pulses.
+ * @param width
+ * @param range
+ */
+export const to_pulse_width_position = (width: number, range: PulseWidthRange): number => {
+	const { min, max, mirrored } = range;
+	if (max <= min) return 0;
+	const w = clamp(width, min, max);
+	if (!mirrored) return Math.log(w / min) / Math.log(max / min);
+	const middle = (min + max) / 2;
+	const half = Math.log(middle / min);
+	return w <= middle
+		? Math.log(w / min) / half / 2
+		: 1 - Math.log((min + max - w) / min) / half / 2;
+};
+
+/**
+ * Converts a slider position from 0 to 1 to a width, the inverse of `to_pulse_width_position`.
+ * @param position
+ * @param range
+ */
+export const from_pulse_width_position = (position: number, range: PulseWidthRange): number => {
+	const { min, max, mirrored } = range;
+	const p = clamp(position, 0, 1);
+	if (!mirrored) return min * (max / min) ** p;
+	const middle = (min + max) / 2;
+	return p <= 0.5
+		? min * (middle / min) ** (p * 2)
+		: min + max - min * (middle / min) ** ((1 - p) * 2);
+};
+
+/**
+ * Each train sound's own width, because what sounds right differs:
+ * a click is a sharp edge, and a pip holds a few cycles of its tone.
+ */
+export const DEFAULT_PULSE_WIDTHS: Readonly<Record<PulseTrainSound, PulseWidth>> = {
+	click: 1,
+	soft_click: 1,
+	pip: 5
+};
+
+export const PULSE_DUTY_MIN = 0.01;
+export const PULSE_DUTY_MAX = 0.99;
+
+/**
+ * The share of each period a `gated_tone` is switched on, its width relative to the rate.
+ */
+export const PulseDuty = s.flavor(
+	s.pipe(
+		s.number,
+		s.min_value(PULSE_DUTY_MIN),
+		s.max_value(PULSE_DUTY_MAX),
+		s.transform((v: number) => round(v, 2))
+	),
+	'PulseDuty'
+);
+export type PulseDuty = s.Infer<typeof PulseDuty>;
+
+export const DEFAULT_PULSE_DUTY: PulseDuty = 0.5;
+
+/**
+ * How far the loudness of a modulated sound dips each pulse, see `pulse_sound_has_depth`.
+ * At `1` it dips to silence and at `0` it holds steady.
+ */
+export const PulseDepth = s.flavor(
+	s.pipe(
+		s.number,
+		s.min_value(0),
+		s.max_value(1),
+		s.transform((v: number) => round(v, 2))
+	),
+	'PulseDepth'
+);
+export type PulseDepth = s.Infer<typeof PulseDepth>;
+
+export const DEFAULT_PULSE_DEPTH: PulseDepth = 1;
+
+/**
+ * The shape of the tone's wave for the pitched sounds, see `pulse_sound_is_pitched`.
+ * The names match `OscillatorType`.
+ */
+export const pulse_waveforms = ['sine', 'triangle', 'square', 'sawtooth'] as const;
+export const PulseWaveform = s.one_of(pulse_waveforms);
+export type PulseWaveform = s.Infer<typeof PulseWaveform>;
+
+export const DEFAULT_PULSE_WAVEFORM: PulseWaveform = 'sine';
+
+/**
+ * Scales each waveform to about the loudness of a sine by matching their average power,
+ * because a square carries twice the power of a sine with the same peak.
+ */
+export const PULSE_WAVEFORM_LEVELS: Readonly<Record<PulseWaveform, number>> = {
+	sine: 1,
+	triangle: Math.sqrt(3 / 2),
+	square: Math.SQRT1_2,
+	sawtooth: Math.sqrt(3 / 2)
+};
 
 export const PULSE_PITCH_MIN = 21;
 export const PULSE_PITCH_MAX = 108;
@@ -76,18 +273,6 @@ export const PulsePitch = s.flavor(
 export type PulsePitch = s.Infer<typeof PulsePitch>;
 
 export const DEFAULT_PULSE_PITCH: PulsePitch = 69;
-
-/**
- * The length of each click in seconds.
- */
-export const PULSE_CLICK_DURATION = 0.001;
-
-/**
- * The length of each pip in seconds, long enough to hold a few cycles of a mid-range pitch.
- * Low pitches fit less than a cycle and fade toward a faint thump.
- * It's half the period of `PULSE_RATE_MAX`, so pips never overlap.
- */
-export const PULSE_PIP_DURATION = 0.005;
 
 /**
  * How long a `gated_tone` takes to switch on or off, in seconds.
@@ -121,24 +306,60 @@ const to_shape_length = (sample_rate: number, duration: number): number =>
 	Math.max(1, Math.round(duration * sample_rate));
 
 /**
+ * Converts a width to the duration of one pulse of `sound` at `rate`,
+ * moved into the range that sounds, see `to_pulse_width_range`.
+ * @param sound
+ * @param width
+ * @param rate
+ * @returns the duration in seconds
+ */
+export const to_pulse_shape_duration = (
+	sound: PulseTrainSound,
+	width: PulseWidth,
+	rate: PulseRate
+): number => {
+	const { min, max } = to_pulse_width_range(sound, rate);
+	return clamp(width, min, max) / 1000;
+};
+
+/**
+ * The length of a shape in samples, which may be fractional,
+ * rounded off far below a sample so float error doesn't add a sample.
+ */
+const to_exact_length = (sample_rate: number, duration: number): number =>
+	Math.round(duration * sample_rate * 1e6) / 1e6;
+
+/**
  * Creates the shape of one `click`, a rectangular pulse.
+ * A duration that ends partway through a sample ends with that fraction of a sample,
+ * keeping the click's area, so the width changes the sound smoothly between whole samples
+ * and a click shorter than a sample is one quieter sample.
  * @param sample_rate
  * @param duration - in seconds
  */
 export const create_pulse_click_shape = (
 	sample_rate: number,
-	duration: number = PULSE_CLICK_DURATION
-): Float32Array<ArrayBuffer> => new Float32Array(to_shape_length(sample_rate, duration)).fill(1);
+	duration: number = DEFAULT_PULSE_WIDTHS.click / 1000
+): Float32Array<ArrayBuffer> => {
+	const length = to_exact_length(sample_rate, duration);
+	const shape = new Float32Array(Math.max(1, Math.ceil(length))).fill(1);
+	shape[shape.length - 1] = length - (shape.length - 1);
+	return shape;
+};
 
 /**
  * Creates the shape of one `soft_click`, a click with its edges rounded off.
+ * Shorter than a sample it's one sample scaled down like a `click`,
+ * because there's no room left to round off.
  * @param sample_rate
  * @param duration - in seconds
  */
 export const create_pulse_soft_click_shape = (
 	sample_rate: number,
-	duration: number = PULSE_CLICK_DURATION
+	duration: number = DEFAULT_PULSE_WIDTHS.soft_click / 1000
 ): Float32Array<ArrayBuffer> => {
+	const length = to_exact_length(sample_rate, duration);
+	if (length < 1) return new Float32Array([length]);
 	const shape = new Float32Array(to_shape_length(sample_rate, duration));
 	for (let i = 0; i < shape.length; i++) {
 		shape[i] = to_hann(i, shape.length);
@@ -147,37 +368,94 @@ export const create_pulse_soft_click_shape = (
 };
 
 /**
- * Creates the shape of one `pip`, a burst of a sine wave that eases in and out.
+ * Evaluates `waveform` at `phase` as a sum of its harmonics up to `harmonics`,
+ * leaving out those above the Nyquist frequency like `OscillatorNode` does,
+ * because a sharp-edged wave sampled directly would alias into tones that aren't in it.
+ * The sines of the harmonics come from a recurrence, which is far cheaper than calling `Math.sin`.
+ * @param waveform
+ * @param phase - in radians
+ * @param harmonics - how many harmonics fit below the Nyquist frequency
+ */
+const to_waveform_value = (waveform: PulseWaveform, phase: number, harmonics: number): number => {
+	const sin_1 = Math.sin(phase);
+	if (waveform === 'sine') return sin_1;
+	const cos_2 = 2 * Math.cos(phase);
+	let sin_previous = 0;
+	let sin_k = sin_1;
+	let sum = 0;
+	for (let k = 1; k <= harmonics; k++) {
+		switch (waveform) {
+			case 'square':
+				if (k % 2 === 1) sum += sin_k / k;
+				break;
+			case 'triangle':
+				if (k % 2 === 1) sum += (k % 4 === 1 ? sin_k : -sin_k) / (k * k);
+				break;
+			case 'sawtooth':
+				sum += (k % 2 === 1 ? sin_k : -sin_k) / k;
+				break;
+		}
+		const sin_next = cos_2 * sin_k - sin_previous;
+		sin_previous = sin_k;
+		sin_k = sin_next;
+	}
+	switch (waveform) {
+		case 'square':
+			return (4 / Math.PI) * sum;
+		case 'triangle':
+			return (8 / Math.PI ** 2) * sum;
+		case 'sawtooth':
+			return (2 / Math.PI) * sum;
+	}
+};
+
+/**
+ * Creates the shape of one `pip`, a burst of a tone that eases in and out.
  * Every pip starts at the same point of the wave, so the pips of a train are identical.
+ * Waveforms are scaled by `PULSE_WAVEFORM_LEVELS` and then down to peak at full scale or less,
+ * so a pip never clips but the waveforms with sharp peaks are a little quieter than a sine.
  * @param sample_rate
- * @param frequency - the frequency of the sine wave in Hz
+ * @param frequency - the frequency of the tone in Hz
  * @param duration - in seconds
+ * @param waveform
  */
 export const create_pulse_pip_shape = (
 	sample_rate: number,
 	frequency: Frequency,
-	duration: number = PULSE_PIP_DURATION
+	duration: number = DEFAULT_PULSE_WIDTHS.pip / 1000,
+	waveform: PulseWaveform = DEFAULT_PULSE_WAVEFORM
 ): Float32Array<ArrayBuffer> => {
 	const shape = new Float32Array(to_shape_length(sample_rate, duration));
+	const harmonics = Math.max(1, Math.floor(sample_rate / 2 / frequency));
+	const level = PULSE_WAVEFORM_LEVELS[waveform];
+	let peak = 0;
 	for (let i = 0; i < shape.length; i++) {
-		shape[i] = to_hann(i, shape.length) * Math.sin((2 * Math.PI * frequency * i) / sample_rate);
+		const phase = (2 * Math.PI * frequency * i) / sample_rate;
+		const v = to_hann(i, shape.length) * level * to_waveform_value(waveform, phase, harmonics);
+		shape[i] = v;
+		peak = Math.max(peak, Math.abs(v));
+	}
+	if (peak > 1) {
+		for (let i = 0; i < shape.length; i++) shape[i]! /= peak;
 	}
 	return shape;
 };
 
 /**
- * Creates the loudness of a `gated_tone` across the half of a period it's switched on,
+ * Creates the loudness of a `gated_tone` across the share of a period it's switched on,
  * ramping up from silence and back down at the edges.
  * @param sample_rate
  * @param rate
+ * @param duty
  * @param ramp_duration - in seconds
  */
 export const create_pulse_gate_shape = (
 	sample_rate: number,
 	rate: PulseRate,
+	duty: PulseDuty = DEFAULT_PULSE_DUTY,
 	ramp_duration: number = PULSE_GATE_RAMP_DURATION
 ): Float32Array<ArrayBuffer> => {
-	const shape = new Float32Array(Math.max(1, Math.floor(sample_rate / rate / 2))).fill(1);
+	const shape = new Float32Array(Math.max(1, Math.floor((sample_rate / rate) * duty))).fill(1);
 	const ramp_length = Math.min(Math.round(ramp_duration * sample_rate), shape.length >> 1);
 	for (let i = 0; i < ramp_length; i++) {
 		// the rising half of the window, mirrored for the falling edge
@@ -266,6 +544,22 @@ export interface PulseVoice {
 	 * Ignored by the sounds that have no pitch, see `pulse_sound_is_pitched`.
 	 */
 	set_pitch: (pitch: PulsePitch) => void;
+	/**
+	 * Ignored by the sounds that aren't a train, see `pulse_sound_is_train`.
+	 */
+	set_width: (width: PulseWidth) => void;
+	/**
+	 * Ignored by every sound but `gated_tone`.
+	 */
+	set_duty: (duty: PulseDuty) => void;
+	/**
+	 * Ignored by the sounds that have no depth, see `pulse_sound_has_depth`.
+	 */
+	set_depth: (depth: PulseDepth) => void;
+	/**
+	 * Ignored by the sounds that have no pitch, see `pulse_sound_is_pitched`.
+	 */
+	set_waveform: (waveform: PulseWaveform) => void;
 	set_volume: (volume: Volume) => void;
 	/**
 	 * Fades out and stops. A stopped voice ignores further calls.
@@ -280,6 +574,23 @@ export interface PulseVoiceOptions {
 	 * Used by only the sounds that have a pitch, see `pulse_sound_is_pitched`.
 	 */
 	pitch?: PulsePitch;
+	/**
+	 * Used by only the train sounds, see `pulse_sound_is_train`,
+	 * and defaults to the sound's own in `DEFAULT_PULSE_WIDTHS`.
+	 */
+	width?: PulseWidth;
+	/**
+	 * Used by only `gated_tone`.
+	 */
+	duty?: PulseDuty;
+	/**
+	 * Used by only the sounds that have a depth, see `pulse_sound_has_depth`.
+	 */
+	depth?: PulseDepth;
+	/**
+	 * Used by only the sounds that have a pitch, see `pulse_sound_is_pitched`.
+	 */
+	waveform?: PulseWaveform;
 	volume?: Volume;
 	/**
 	 * The source of the `noise` sound's randomness.
@@ -298,6 +609,9 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 		sound,
 		rate,
 		pitch = DEFAULT_PULSE_PITCH,
+		duty = DEFAULT_PULSE_DUTY,
+		depth = DEFAULT_PULSE_DEPTH,
+		waveform = DEFAULT_PULSE_WAVEFORM,
 		volume = DEFAULT_VOLUME,
 		random = Math.random
 	} = options;
@@ -306,10 +620,14 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 	output.gain.setTargetAtTime(volume_to_gain(volume), ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
 	output.connect(ac.destination);
 
-	const source =
-		sound === 'click' || sound === 'soft_click' || sound === 'pip'
-			? start_train_source(ac, output, sound, rate, pitch)
-			: start_modulated_source(ac, output, sound, rate, pitch, random);
+	const source = pulse_sound_is_train(sound)
+		? start_train_source(ac, output, sound, {
+				rate,
+				pitch,
+				width: options.width ?? DEFAULT_PULSE_WIDTHS[sound],
+				waveform
+			})
+		: start_modulated_source(ac, output, sound, { rate, pitch, duty, depth, waveform }, random);
 
 	let stopped = false;
 	return {
@@ -318,6 +636,18 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 		},
 		set_pitch: (pitch) => {
 			if (!stopped) source.set_pitch(pitch);
+		},
+		set_width: (width) => {
+			if (!stopped) source.set_width(width);
+		},
+		set_duty: (duty) => {
+			if (!stopped) source.set_duty(duty);
+		},
+		set_depth: (depth) => {
+			if (!stopped) source.set_depth(depth);
+		},
+		set_waveform: (waveform) => {
+			if (!stopped) source.set_waveform(waveform);
 		},
 		set_volume: (volume) => {
 			if (stopped) return;
@@ -338,14 +668,15 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 	};
 };
 
-interface PulseSource {
-	set_rate: (rate: PulseRate) => void;
-	set_pitch: (pitch: PulsePitch) => void;
+type PulseSource = Pick<
+	PulseVoice,
+	'set_rate' | 'set_pitch' | 'set_width' | 'set_duty' | 'set_depth' | 'set_waveform'
+> & {
 	/**
 	 * @param time - when to stop on the audio clock, in seconds
 	 */
 	stop: (time: number) => void;
-}
+};
 
 const start_loop = (
 	ac: AudioContext,
@@ -391,69 +722,223 @@ const start_swappable_loop = (
 	};
 };
 
+/**
+ * The settings a train sound renders its shape from.
+ */
+export interface PulseTrainParams {
+	rate: PulseRate;
+	pitch: PulsePitch;
+	width: PulseWidth;
+	waveform: PulseWaveform;
+}
+
 const create_train_shape = (
 	sound: PulseTrainSound,
 	sample_rate: number,
-	pitch: PulsePitch
+	params: PulseTrainParams
 ): Float32Array<ArrayBuffer> => {
+	const duration = to_pulse_shape_duration(sound, params.width, params.rate);
 	switch (sound) {
 		case 'click':
-			return create_pulse_click_shape(sample_rate);
+			return create_pulse_click_shape(sample_rate, duration);
 		case 'soft_click':
-			return create_pulse_soft_click_shape(sample_rate);
+			return create_pulse_soft_click_shape(sample_rate, duration);
 		case 'pip':
-			return create_pulse_pip_shape(sample_rate, midi_to_freq(pitch));
+			return create_pulse_pip_shape(
+				sample_rate,
+				midi_to_freq(params.pitch),
+				duration,
+				params.waveform
+			);
 	}
+};
+
+/**
+ * The most a pulse is turned up to keep its loudness as its width changes, about 10 dB,
+ * for the train sounds and `gated_tone`.
+ * At the default volume the output gain is about a third, so the boosted peaks stay under full scale.
+ * Louder than that the narrowest pulses clip, which leaves a click's rectangle a rectangle.
+ */
+export const PULSE_WIDTH_LEVEL_MAX = 3;
+
+/**
+ * The corner frequencies of A-weighting in Hz, from IEC 61672.
+ * Its analog form is a highpass section at each of the first four and a lowpass at each of the last two.
+ */
+const A_WEIGHTING_HIGHPASS_FREQUENCIES = [20.598997, 20.598997, 107.65265, 737.86223];
+const A_WEIGHTING_LOWPASS_FREQUENCIES = [12194.217, 12194.217];
+
+/**
+ * Runs one first-order section over `signal` in place.
+ * The coefficients come from the analog section by the bilinear transform,
+ * which bends the highest corner a little toward the Nyquist frequency, a small error at the top
+ * of hearing that's the same for every loop being compared.
+ */
+const filter_first_order = (
+	signal: Float64Array,
+	sample_rate: number,
+	frequency: number,
+	highpass: boolean
+): void => {
+	const k = 2 * sample_rate;
+	const w = 2 * Math.PI * frequency;
+	const b0 = highpass ? k / (k + w) : 1 / (k + w);
+	const b1 = highpass ? -b0 : b0;
+	const a1 = (w - k) / (k + w);
+	let x_previous = 0;
+	let y_previous = 0;
+	for (let i = 0; i < signal.length; i++) {
+		const x = signal[i]!;
+		const y = b0 * x + b1 * x_previous - a1 * y_previous;
+		x_previous = x;
+		y_previous = y;
+		signal[i] = y;
+	}
+};
+
+/**
+ * The power of a loop as it's heard, weighted by A-weighting,
+ * which follows how much less sensitive hearing is to low and very high frequencies.
+ * Small speakers roll off the lows too, so it's close to what they play as well.
+ * The weighting's gain isn't normalized, so it's only for comparing loops.
+ * @param samples - one loop, measured as it repeats
+ * @param sample_rate
+ */
+export const to_pulse_loudness = (samples: Float32Array, sample_rate: number): number => {
+	// twice around the loop, measuring the second time after the filters have settled
+	const signal = new Float64Array(samples.length * 2);
+	signal.set(samples);
+	signal.set(samples, samples.length);
+	for (const f of A_WEIGHTING_HIGHPASS_FREQUENCIES) {
+		filter_first_order(signal, sample_rate, f, true);
+	}
+	for (const f of A_WEIGHTING_LOWPASS_FREQUENCIES) {
+		filter_first_order(signal, sample_rate, f, false);
+	}
+	let sum = 0;
+	for (let i = samples.length; i < signal.length; i++) sum += signal[i]! ** 2;
+	return sum / samples.length;
+};
+
+/**
+ * Renders the loop of a train sound: its shape at the width, repeated at the rate,
+ * and leveled to the loudness it has at its width in `DEFAULT_PULSE_WIDTHS`,
+ * so the width changes the character of the sound and not its volume.
+ * Loudness is compared with `to_pulse_loudness`, not by raw power, because a wide click
+ * at a fast rate puts most of its power into low frequencies that are barely heard,
+ * and the level is capped at `PULSE_WIDTH_LEVEL_MAX`.
+ *
+ * The loop's constant offset is removed: it isn't heard, it uses up headroom,
+ * and it thumps as the sound fades in and out. A wide click is mostly offset.
+ * @param sound
+ * @param sample_rate - the sample rate of the `AudioContext` that plays the loop
+ * @param params
+ * @returns the samples of one channel, to be played looping
+ */
+export const create_pulse_train_loop = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	params: PulseTrainParams
+): Float32Array<ArrayBuffer> => {
+	const samples = create_offset_free_train(sound, sample_rate, params);
+	const default_width = DEFAULT_PULSE_WIDTHS[sound];
+	if (params.width === default_width) return samples;
+	const reference = create_offset_free_train(sound, sample_rate, {
+		...params,
+		width: default_width
+	});
+	const loudness = to_pulse_loudness(samples, sample_rate);
+	const level =
+		loudness > 0
+			? Math.min(
+					PULSE_WIDTH_LEVEL_MAX,
+					Math.sqrt(to_pulse_loudness(reference, sample_rate) / loudness)
+				)
+			: 1;
+	for (let i = 0; i < samples.length; i++) samples[i]! *= level;
+	return samples;
+};
+
+const create_offset_free_train = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	params: PulseTrainParams
+): Float32Array<ArrayBuffer> => {
+	const samples = create_pulse_train_samples(
+		sample_rate,
+		params.rate,
+		create_train_shape(sound, sample_rate, params)
+	);
+	let sum = 0;
+	for (const v of samples) sum += v;
+	const offset = sum / samples.length;
+	for (let i = 0; i < samples.length; i++) samples[i]! -= offset;
+	return samples;
 };
 
 const start_train_source = (
 	ac: AudioContext,
 	output: AudioNode,
 	sound: PulseTrainSound,
-	initial_rate: PulseRate,
-	initial_pitch: PulsePitch
+	initial_params: PulseTrainParams
 ): PulseSource => {
-	let rate = initial_rate;
-	let pitch = initial_pitch;
+	let params = initial_params;
 	const loop = start_swappable_loop(ac, output, () =>
-		create_pulse_train_samples(ac.sampleRate, rate, create_train_shape(sound, ac.sampleRate, pitch))
+		create_pulse_train_loop(sound, ac.sampleRate, params)
 	);
+	const update = (changes: Partial<PulseTrainParams>, affects_sound = true): void => {
+		params = { ...params, ...changes };
+		if (affects_sound) loop.swap();
+	};
+	const pitched = pulse_sound_is_pitched(sound);
 	return {
-		set_rate: (value) => {
-			rate = value;
-			loop.swap();
-		},
-		set_pitch: (value) => {
-			pitch = value;
-			if (pulse_sound_is_pitched(sound)) loop.swap();
-		},
+		set_rate: (rate) => update({ rate }),
+		set_pitch: (pitch) => update({ pitch }, pitched),
+		set_width: (width) => update({ width }),
+		set_duty: noop,
+		set_depth: noop,
+		set_waveform: (waveform) => update({ waveform }, pitched),
 		stop: loop.stop
 	};
 };
+
+/**
+ * The settings a modulated sound starts from.
+ */
+interface PulseModulatedParams {
+	rate: PulseRate;
+	pitch: PulsePitch;
+	duty: PulseDuty;
+	depth: PulseDepth;
+	waveform: PulseWaveform;
+}
 
 const start_modulated_source = (
 	ac: AudioContext,
 	output: AudioNode,
 	sound: PulseModulatedSound,
-	rate: PulseRate,
-	pitch: PulsePitch,
+	params: PulseModulatedParams,
 	random: () => number
 ): PulseSource => {
-	// the carrier passes through `envelope`, whose gain the modulator moves between silence and `level`
+	// the carrier passes through `envelope`, whose gain the modulator moves between a floor and `level`
 	const envelope = ac.createGain();
 	envelope.connect(output);
 	const level = sound === 'noise' ? 1 : PULSE_TONE_LEVEL;
 	const carrier =
 		sound === 'noise'
 			? start_noise_carrier(ac, envelope, random)
-			: start_tone_carrier(ac, envelope, pitch);
+			: start_tone_carrier(ac, envelope, params.pitch, params.waveform);
 	const modulator =
 		sound === 'gated_tone'
-			? start_gate_modulator(ac, envelope.gain, rate, level)
-			: start_swell_modulator(ac, envelope.gain, rate, level);
+			? start_gate_modulator(ac, envelope.gain, params.rate, params.duty, params.depth, level)
+			: start_swell_modulator(ac, envelope.gain, params.rate, params.depth, level);
 	return {
 		set_rate: modulator.set_rate,
 		set_pitch: carrier.set_pitch,
+		set_width: noop,
+		set_duty: modulator.set_duty,
+		set_depth: modulator.set_depth,
+		set_waveform: carrier.set_waveform,
 		stop: (time) => {
 			carrier.stop(time);
 			modulator.stop(time);
@@ -461,19 +946,37 @@ const start_modulated_source = (
 	};
 };
 
+type PulseCarrier = Pick<PulseSource, 'set_pitch' | 'set_waveform' | 'stop'>;
+
+type PulseModulator = Pick<PulseSource, 'set_rate' | 'set_duty' | 'set_depth' | 'stop'>;
+
 const start_tone_carrier = (
 	ac: AudioContext,
 	destination: AudioNode,
-	pitch: PulsePitch
-): Pick<PulseSource, 'set_pitch' | 'stop'> => {
+	pitch: PulsePitch,
+	waveform: PulseWaveform
+): PulseCarrier => {
+	// evens out the loudness of the waveforms
+	const waveform_level = ac.createGain();
+	waveform_level.gain.setValueAtTime(PULSE_WAVEFORM_LEVELS[waveform], ac.currentTime);
+	waveform_level.connect(destination);
 	const oscillator = ac.createOscillator();
+	oscillator.type = waveform;
 	oscillator.frequency.setValueAtTime(midi_to_freq(pitch), ac.currentTime);
-	oscillator.connect(destination);
+	oscillator.connect(waveform_level);
 	oscillator.start();
 	return {
 		set_pitch: (pitch) => {
 			oscillator.frequency.setTargetAtTime(
 				midi_to_freq(pitch),
+				ac.currentTime,
+				SMOOTH_GAIN_TIME_CONSTANT
+			);
+		},
+		set_waveform: (waveform) => {
+			oscillator.type = waveform;
+			waveform_level.gain.setTargetAtTime(
+				PULSE_WAVEFORM_LEVELS[waveform],
 				ac.currentTime,
 				SMOOTH_GAIN_TIME_CONSTANT
 			);
@@ -486,7 +989,7 @@ const start_noise_carrier = (
 	ac: AudioContext,
 	destination: AudioNode,
 	random: () => number
-): Pick<PulseSource, 'set_pitch' | 'stop'> => {
+): PulseCarrier => {
 	const node = start_loop(
 		ac,
 		destination,
@@ -494,60 +997,162 @@ const start_noise_carrier = (
 		ac.currentTime
 	);
 	return {
-		set_pitch: noop, // noise has no pitch
+		// noise has no pitch
+		set_pitch: noop,
+		set_waveform: noop,
 		stop: (time) => node.stop(time)
 	};
 };
 
 /**
- * Swells `gain` smoothly between silence and `level` once per pulse.
+ * Sets the gain the modulation rests at and the gain of the modulation's `swing`,
+ * so the loudness moves between `level` and `level * (1 - depth)`.
+ * @param swings_both_ways - whether the modulation swings both ways from where it rests,
+ * like an oscillator, rather than only up from it, like the gate
+ * @param smooth - whether to glide to the new gains, for a change while playing
+ */
+const set_modulation_depth = (
+	ac: AudioContext,
+	rest: AudioParam,
+	swing: AudioParam,
+	depth: PulseDepth,
+	level: number,
+	swings_both_ways: boolean,
+	smooth: boolean
+): void => {
+	const range = level * depth;
+	const swing_value = swings_both_ways ? range / 2 : range;
+	const rest_value = level - swing_value;
+	if (smooth) {
+		rest.setTargetAtTime(rest_value, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
+		swing.setTargetAtTime(swing_value, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
+	} else {
+		rest.setValueAtTime(rest_value, ac.currentTime);
+		swing.setValueAtTime(swing_value, ac.currentTime);
+	}
+};
+
+/**
+ * Swells `gain` smoothly down from `level` by `depth` and back once per pulse.
  */
 const start_swell_modulator = (
 	ac: AudioContext,
 	gain: AudioParam,
 	rate: PulseRate,
+	depth: PulseDepth,
 	level: number
-): Pick<PulseSource, 'set_rate' | 'stop'> => {
-	// the gain rests at half and the oscillator swings it by half each way through `depth`,
-	// so it reaches silence without inverting
-	gain.setValueAtTime(level / 2, ac.currentTime);
-	const depth = ac.createGain();
-	depth.gain.setValueAtTime(level / 2, ac.currentTime);
+): PulseModulator => {
+	// the oscillator swings the gain both ways from where it rests through `swing`,
+	// so at full depth it reaches silence without inverting
+	const swing = ac.createGain();
+	set_modulation_depth(ac, gain, swing.gain, depth, level, true, false);
 	const oscillator = ac.createOscillator();
 	oscillator.frequency.setValueAtTime(rate, ac.currentTime);
-	oscillator.connect(depth);
-	depth.connect(gain);
+	oscillator.connect(swing);
+	swing.connect(gain);
 	oscillator.start();
 	return {
 		set_rate: (rate) => {
 			oscillator.frequency.setTargetAtTime(rate, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
+		},
+		set_duty: noop,
+		set_depth: (depth) => {
+			set_modulation_depth(ac, gain, swing.gain, depth, level, true, true);
 		},
 		stop: (time) => oscillator.stop(time)
 	};
 };
 
 /**
- * Switches `gain` between silence and `level`, on for half of each pulse.
+ * Switches `gain` up to `level` for the `duty` share of each pulse,
+ * and down by `depth` for the rest.
  */
+/**
+ * The average power of a gated carrier, relative to the carrier's own,
+ * for an envelope that rests at `1 - depth` and the gate lifts by `depth`.
+ */
+const to_gate_power = (shape: Float32Array, period: number, depth: PulseDepth): number => {
+	let sum = 0;
+	let sum_of_squares = 0;
+	for (const v of shape) {
+		sum += v;
+		sum_of_squares += v * v;
+	}
+	const rest = 1 - depth;
+	return (
+		rest * rest + (2 * rest * depth * sum) / period + (depth * depth * sum_of_squares) / period
+	);
+};
+
+/**
+ * The level that gives a `gated_tone` at `duty` the loudness it has at `DEFAULT_PULSE_DUTY`,
+ * capped at `PULSE_WIDTH_LEVEL_MAX`, so the width changes the character of the sound
+ * and not its volume, like `create_pulse_train_loop` does for the train sounds.
+ * The tone sits where hearing is about evenly sensitive around it,
+ * so its loudness follows its average power.
+ * @param sample_rate
+ * @param rate
+ * @param duty
+ * @param depth - the depth of the gate, which both duties share
+ */
+export const to_pulse_gate_level = (
+	sample_rate: number,
+	rate: PulseRate,
+	duty: PulseDuty,
+	depth: PulseDepth
+): number => {
+	if (duty === DEFAULT_PULSE_DUTY) return 1;
+	const period = sample_rate / rate;
+	const power = to_gate_power(create_pulse_gate_shape(sample_rate, rate, duty), period, depth);
+	if (power <= 0) return 1;
+	const reference = to_gate_power(
+		create_pulse_gate_shape(sample_rate, rate, DEFAULT_PULSE_DUTY),
+		period,
+		depth
+	);
+	return Math.min(PULSE_WIDTH_LEVEL_MAX, Math.sqrt(reference / power));
+};
+
 const start_gate_modulator = (
 	ac: AudioContext,
 	gain: AudioParam,
 	initial_rate: PulseRate,
+	initial_duty: PulseDuty,
+	initial_depth: PulseDepth,
 	level: number
-): Pick<PulseSource, 'set_rate' | 'stop'> => {
+): PulseModulator => {
 	let rate = initial_rate;
-	// the gain rests at silence and the looping gate lifts it through `depth`
-	gain.setValueAtTime(0, ac.currentTime);
-	const depth = ac.createGain();
-	depth.gain.setValueAtTime(level, ac.currentTime);
-	depth.connect(gain);
-	const loop = start_swappable_loop(ac, depth, () =>
-		create_pulse_train_samples(ac.sampleRate, rate, create_pulse_gate_shape(ac.sampleRate, rate))
+	let duty = initial_duty;
+	let depth = initial_depth;
+	// the looping gate lifts the gain up from where it rests through `swing`
+	const swing = ac.createGain();
+	const update_level = (smooth: boolean): void => {
+		const leveled = level * to_pulse_gate_level(ac.sampleRate, rate, duty, depth);
+		set_modulation_depth(ac, gain, swing.gain, depth, leveled, false, smooth);
+	};
+	update_level(false);
+	swing.connect(gain);
+	const loop = start_swappable_loop(ac, swing, () =>
+		create_pulse_train_samples(
+			ac.sampleRate,
+			rate,
+			create_pulse_gate_shape(ac.sampleRate, rate, duty)
+		)
 	);
 	return {
 		set_rate: (value) => {
 			rate = value;
 			loop.swap();
+			update_level(true);
+		},
+		set_duty: (value) => {
+			duty = value;
+			loop.swap();
+			update_level(true);
+		},
+		set_depth: (value) => {
+			depth = value;
+			update_level(true);
 		},
 		stop: loop.stop
 	};

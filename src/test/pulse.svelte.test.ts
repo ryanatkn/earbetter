@@ -1,8 +1,18 @@
+import * as s from '@fuzdev/fuz_schema/schema.ts';
 import { test, assert, vi, beforeEach, afterEach } from 'vitest';
 
 import { SMOOTH_GAIN_TIME_CONSTANT, volume_to_gain } from '#lib/audio_helpers.ts';
-import { DEFAULT_PULSE_PITCH, DEFAULT_PULSE_RATE, DEFAULT_PULSE_SOUND } from '#lib/pulse.ts';
-import { Pulse } from '#lib/pulse.svelte.ts';
+import {
+	DEFAULT_PULSE_PITCH,
+	DEFAULT_PULSE_RATE,
+	DEFAULT_PULSE_SOUND,
+	DEFAULT_PULSE_WIDTHS,
+	create_pulse_gate_shape,
+	create_pulse_train_loop,
+	create_pulse_train_samples,
+	to_pulse_gate_level
+} from '#lib/pulse.ts';
+import { Pulse, PulseData } from '#lib/pulse.svelte.ts';
 import { create_memory_storage } from './test_helpers.ts';
 import { create_fake_pulse_audio, type FakePulseAudio } from './pulse_test_helpers.ts';
 
@@ -17,6 +27,8 @@ afterEach(() => {
 
 const create_pulse = (audio: FakePulseAudio = create_fake_pulse_audio()): Pulse =>
 	new Pulse(() => audio.ac, { storage_key: TEST_STORAGE_KEY });
+
+const DEFAULT_DATA: PulseData = s.parse_or_throw(PulseData, {});
 
 const read_stored = (): any => {
 	const value = localStorage.getItem(TEST_STORAGE_KEY);
@@ -34,11 +46,7 @@ test('starts with the defaults and writes nothing', () => {
 test('loads stored data, filling defaults and stripping unknown keys', () => {
 	localStorage.setItem(TEST_STORAGE_KEY, JSON.stringify({ rate: 12, removed_setting: true }));
 	const pulse = create_pulse();
-	assert.deepEqual(pulse.toJSON(), {
-		rate: 12,
-		sound: DEFAULT_PULSE_SOUND,
-		pitch: DEFAULT_PULSE_PITCH
-	});
+	assert.deepEqual(pulse.toJSON(), { ...DEFAULT_DATA, rate: 12 });
 });
 
 test('falls back to the defaults when stored data is invalid', () => {
@@ -50,14 +58,10 @@ test('falls back to the defaults when stored data is invalid', () => {
 test('saves the rate, sound, and pitch on write', () => {
 	const pulse = create_pulse();
 	pulse.rate = 10;
-	assert.deepEqual(read_stored(), {
-		rate: 10,
-		sound: DEFAULT_PULSE_SOUND,
-		pitch: DEFAULT_PULSE_PITCH
-	});
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, rate: 10 });
 	pulse.sound = 'tone';
 	pulse.pitch = 57;
-	assert.deepEqual(read_stored(), { rate: 10, sound: 'tone', pitch: 57 });
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, rate: 10, sound: 'tone', pitch: 57 });
 });
 
 test('ignores an invalid pitch', () => {
@@ -178,4 +182,144 @@ test('changing the volume while playing retargets the output', () => {
 		audio.gains[0]!.gain.setTargetAtTime.mock.calls.at(-1)![0],
 		volume_to_gain(0.9)
 	);
+});
+
+test('each train sound keeps its own width', () => {
+	const pulse = create_pulse();
+	assert.strictEqual(pulse.width, DEFAULT_PULSE_WIDTHS.click);
+	pulse.width = 3;
+	pulse.sound = 'pip';
+	assert.strictEqual(pulse.width, DEFAULT_PULSE_WIDTHS.pip);
+	pulse.width = 20;
+	pulse.sound = 'click';
+	assert.strictEqual(pulse.width, 3);
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, click_width: 3, pip_width: 20 });
+});
+
+test('the sounds that are not a train have no width and ignore setting it', () => {
+	const pulse = create_pulse();
+	pulse.sound = 'gated_tone';
+	assert.strictEqual(pulse.width, null);
+	pulse.width = 3;
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, sound: 'gated_tone' });
+});
+
+test('ignores an invalid width, duty, depth, and waveform', () => {
+	const pulse = create_pulse();
+	pulse.width = 0;
+	pulse.width = null; // a cleared number input
+	pulse.duty = 1;
+	pulse.depth = 1.5;
+	pulse.waveform = 'buzz' as any;
+	assert.deepEqual(pulse.toJSON(), DEFAULT_DATA);
+	assert.strictEqual(read_stored(), null);
+});
+
+test('saves the duty, depth, and waveform', () => {
+	const pulse = create_pulse();
+	pulse.duty = 0.25;
+	pulse.depth = 0.5;
+	pulse.waveform = 'square';
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, duty: 0.25, depth: 0.5, waveform: 'square' });
+});
+
+test('starts with the width of the current sound', () => {
+	const audio = create_fake_pulse_audio(48000);
+	const pulse = create_pulse(audio);
+	pulse.width = 2;
+	pulse.start();
+	assert.deepEqual(
+		audio.buffer_sources[0]!.buffer!.samples,
+		create_pulse_train_loop('click', 48000, {
+			rate: DEFAULT_PULSE_RATE,
+			pitch: DEFAULT_PULSE_PITCH,
+			width: 2,
+			waveform: 'sine'
+		})
+	);
+});
+
+test('starts with the duty, depth, and waveform', () => {
+	const audio = create_fake_pulse_audio(48000);
+	const pulse = create_pulse(audio);
+	pulse.sound = 'gated_tone';
+	pulse.duty = 0.25;
+	pulse.depth = 0.5;
+	pulse.waveform = 'triangle';
+	pulse.start();
+	assert.strictEqual(audio.oscillators[0]!.type, 'triangle');
+	assert.deepEqual(
+		audio.buffer_sources[0]!.buffer!.samples,
+		create_pulse_train_samples(
+			48000,
+			DEFAULT_PULSE_RATE,
+			create_pulse_gate_shape(48000, DEFAULT_PULSE_RATE, 0.25)
+		)
+	);
+	const swing = audio.gains[3]!;
+	// half the tone level, turned up to the loudness of the default duty
+	assert.strictEqual(
+		swing.gain.setValueAtTime.mock.calls[0]![0],
+		0.25 * to_pulse_gate_level(48000, DEFAULT_PULSE_RATE, 0.25, 0.5)
+	);
+});
+
+test('changing the width while playing swaps the sound without restarting', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.start();
+	pulse.width = 4;
+	assert.ok(pulse.playing);
+	assert.strictEqual(audio.buffer_sources.length, 2);
+	assert.strictEqual(audio.buffer_sources[0]!.stop.mock.calls.length, 1);
+});
+
+test('changing the depth and waveform while playing adjusts the sound without restarting', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.sound = 'tone';
+	pulse.start();
+	pulse.depth = 0.5;
+	pulse.waveform = 'square';
+	assert.ok(pulse.playing);
+	assert.strictEqual(audio.oscillators.length, 2);
+	assert.strictEqual(audio.oscillators[0]!.type, 'square');
+	assert.strictEqual(audio.gains[3]!.gain.setTargetAtTime.mock.calls.length, 1);
+});
+
+test('width_range follows the sound and rate', () => {
+	const pulse = create_pulse();
+	pulse.rate = 40;
+	assert.strictEqual(pulse.width_range?.max, 24.98);
+	pulse.sound = 'pip';
+	assert.strictEqual(pulse.width_range?.max, 25);
+	pulse.rate = 20;
+	assert.strictEqual(pulse.width_range?.max, 50);
+	pulse.sound = 'tone';
+	assert.strictEqual(pulse.width_range, null);
+});
+
+test('reset returns the settings to their defaults and clears the stored data', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.width = 3;
+	pulse.sound = 'tone';
+	pulse.depth = 0.5;
+	pulse.volume = 0.2;
+	pulse.reset();
+	assert.deepEqual(pulse.toJSON(), DEFAULT_DATA);
+	assert.strictEqual(pulse.volume, 0.2);
+	assert.strictEqual(read_stored(), null);
+	assert.ok(!pulse.playing);
+});
+
+test('reset while playing keeps playing with the defaults', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.sound = 'tone';
+	pulse.start();
+	pulse.reset();
+	assert.ok(pulse.playing);
+	assert.strictEqual(audio.oscillators[0]!.stop.mock.calls.length, 1);
+	assert.strictEqual(audio.buffer_sources.length, 1); // restarted as the default click
 });

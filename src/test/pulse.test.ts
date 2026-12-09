@@ -9,17 +9,42 @@ import {
 	create_pulse_noise_samples,
 	create_pulse_pip_shape,
 	create_pulse_soft_click_shape,
+	create_pulse_train_loop,
 	create_pulse_train_samples,
+	DEFAULT_PULSE_PITCH,
+	DEFAULT_PULSE_WIDTHS,
+	PULSE_WIDTH_LEVEL_MAX,
+	to_pulse_gate_level,
+	to_pulse_loudness,
+	type PulseTrainParams,
+	type PulseTrainSound,
+	pulse_sound_has_depth,
 	pulse_sound_is_pitched,
+	pulse_sound_is_train,
 	pulse_sounds,
+	pulse_waveforms,
+	to_pulse_shape_duration,
+	to_pulse_width_range,
+	to_pulse_width_position,
+	from_pulse_width_position,
+	PULSE_DUTY_MAX,
+	PULSE_DUTY_MIN,
+	PULSE_PIP_WIDTH_MIN,
+	PULSE_SOFT_CLICK_WIDTH_MAX,
+	PULSE_WIDTH_MAX,
+	PULSE_WIDTH_MIN,
+	PULSE_WAVEFORM_LEVELS,
 	PULSE_RATE_MAX,
 	PULSE_RATE_MIN,
 	PULSE_PITCH_MAX,
 	PULSE_PITCH_MIN,
 	PULSE_TONE_LEVEL,
+	PulseDepth,
+	PulseDuty,
 	PulsePitch,
 	PulseRate,
 	PulseSound,
+	PulseWidth,
 	start_pulse
 } from '#lib/pulse.ts';
 import { create_fake_pulse_audio } from './pulse_test_helpers.ts';
@@ -37,6 +62,23 @@ const find_pulse_starts = (samples: Float32Array): Array<number> => {
 
 const to_peak = (samples: Float32Array): number =>
 	samples.reduce((peak, v) => Math.max(peak, Math.abs(v)), 0);
+
+const train_loop = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	params: Partial<PulseTrainParams> & Pick<PulseTrainParams, 'rate'>
+): Float32Array =>
+	create_pulse_train_loop(sound, sample_rate, {
+		pitch: DEFAULT_PULSE_PITCH,
+		width: DEFAULT_PULSE_WIDTHS[sound],
+		waveform: 'sine',
+		...params
+	});
+
+const audible_power_of = (samples: Float32Array): number => {
+	const mean = samples.reduce((sum, v) => sum + v, 0) / samples.length;
+	return samples.reduce((sum, v) => sum + (v - mean) ** 2, 0) / samples.length;
+};
 
 const assert_close = (actual: number, expected: number, tolerance = 1e-6): void => {
 	assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${actual} to be near ${expected}`);
@@ -80,13 +122,143 @@ test('pulse_sound_is_pitched is true for the sounds made from a tone', () => {
 	);
 });
 
+test('pulse_sound_is_train is true for the sounds made of short shapes', () => {
+	assert.deepEqual(
+		pulse_sounds.filter((sound) => pulse_sound_is_train(sound)),
+		['click', 'soft_click', 'pip']
+	);
+});
+
+test('pulse_sound_has_depth is true for the sounds that modulate a carrier', () => {
+	assert.deepEqual(
+		pulse_sounds.filter((sound) => pulse_sound_has_depth(sound)),
+		['tone', 'gated_tone', 'noise']
+	);
+});
+
+test('PulseWidth keeps four significant digits at every size', () => {
+	assert.strictEqual(s.parse_or_throw(PulseWidth, 0.023456), 0.02346);
+	assert.strictEqual(s.parse_or_throw(PulseWidth, 2.0004), 2);
+	assert.strictEqual(s.parse_or_throw(PulseWidth, 24.984), 24.98);
+	assert.strictEqual(s.parse_or_throw(PulseWidth, 999.94), 999.9);
+	assert.strictEqual(s.parse_or_throw(PulseWidth, PULSE_WIDTH_MIN), PULSE_WIDTH_MIN);
+	assert.strictEqual(s.parse_or_throw(PulseWidth, PULSE_WIDTH_MAX), PULSE_WIDTH_MAX);
+});
+
+test('PulseWidth rejects out of range', () => {
+	assert.ok(!s.parse(PulseWidth, 0).ok);
+	assert.ok(!s.parse(PulseWidth, PULSE_WIDTH_MIN / 2).ok);
+	assert.ok(!s.parse(PulseWidth, PULSE_WIDTH_MAX + 1).ok);
+});
+
+describe('to_pulse_width_range', () => {
+	test('a click stops short of a period, where it would be a constant offset', () => {
+		assert.deepEqual(to_pulse_width_range('click', 40), {
+			min: PULSE_WIDTH_MIN,
+			max: 25 - PULSE_WIDTH_MIN,
+			mirrored: true
+		});
+	});
+
+	test('a soft click ends where it becomes too smooth to hear', () => {
+		assert.deepEqual(to_pulse_width_range('soft_click', 40), {
+			min: PULSE_WIDTH_MIN,
+			max: PULSE_SOFT_CLICK_WIDTH_MAX,
+			mirrored: false
+		});
+		assert.strictEqual(to_pulse_width_range('soft_click', 100).max, PULSE_SOFT_CLICK_WIDTH_MAX);
+	});
+
+	test('a pip ends at a period', () => {
+		assert.deepEqual(to_pulse_width_range('pip', 40), {
+			min: PULSE_PIP_WIDTH_MIN,
+			max: 25,
+			mirrored: false
+		});
+	});
+
+	test('lets a click span nearly a period at the slowest rate', () => {
+		assert.strictEqual(to_pulse_width_range('click', 1).max, PULSE_WIDTH_MAX - PULSE_WIDTH_MIN);
+		assert.strictEqual(to_pulse_width_range('pip', 1).max, PULSE_WIDTH_MAX);
+	});
+});
+
+test('PulseDuty rounds to two decimals and rejects always on or off', () => {
+	assert.strictEqual(s.parse_or_throw(PulseDuty, 0.333), 0.33);
+	assert.ok(!s.parse(PulseDuty, 0).ok);
+	assert.ok(!s.parse(PulseDuty, 1).ok);
+});
+
+test('PulseDepth spans steady to silent', () => {
+	assert.strictEqual(s.parse_or_throw(PulseDepth, 0), 0);
+	assert.strictEqual(s.parse_or_throw(PulseDepth, 1), 1);
+	assert.ok(!s.parse(PulseDepth, -0.1).ok);
+	assert.ok(!s.parse(PulseDepth, 1.1).ok);
+});
+
+describe('to_pulse_width_position', () => {
+	const click = to_pulse_width_range('click', 40);
+	const pip = to_pulse_width_range('pip', 40);
+
+	test('spans the range logarithmically', () => {
+		assert.strictEqual(to_pulse_width_position(pip.min, pip), 0);
+		assert_close(to_pulse_width_position(pip.max, pip), 1);
+		// halfway is the geometric middle
+		assert_close(to_pulse_width_position(Math.sqrt(pip.min * pip.max), pip), 0.5);
+	});
+
+	test('mirrors a click, giving the narrowest gaps the travel of the narrowest clicks', () => {
+		assert.strictEqual(to_pulse_width_position(click.min, click), 0);
+		assert_close(to_pulse_width_position(12.5, click), 0.5);
+		assert_close(to_pulse_width_position(click.max, click), 1);
+		const narrow = to_pulse_width_position(0.1, click);
+		const narrow_gap = to_pulse_width_position(25 - 0.1, click);
+		assert_close(narrow + narrow_gap, 1);
+	});
+
+	test('clamps widths outside the range', () => {
+		assert.strictEqual(to_pulse_width_position(0, pip), 0);
+		assert_close(to_pulse_width_position(1000, click), 1);
+	});
+
+	test('round trips through from_pulse_width_position', () => {
+		for (const range of [click, pip]) {
+			for (const position of [0, 0.1, 0.3, 0.5, 0.7, 0.9, 1]) {
+				const width = from_pulse_width_position(position, range);
+				assert_close(to_pulse_width_position(width, range), position, 1e-9);
+			}
+		}
+	});
+});
+
+test('to_pulse_shape_duration converts to seconds and moves into the range that sounds', () => {
+	assert.strictEqual(to_pulse_shape_duration('pip', 5, 40), 0.005);
+	assert.strictEqual(to_pulse_shape_duration('pip', 100, 40), 0.025);
+	assert.strictEqual(
+		to_pulse_shape_duration('soft_click', 100, 40),
+		PULSE_SOFT_CLICK_WIDTH_MAX / 1000
+	);
+	assert.strictEqual(to_pulse_shape_duration('pip', 0.05, 40), PULSE_PIP_WIDTH_MIN / 1000);
+});
+
 describe('create_pulse_click_shape', () => {
 	test('is a rectangular pulse of the duration', () => {
 		assert.deepEqual(Array.from(create_pulse_click_shape(48000, 0.001)), new Array(48).fill(1));
 	});
 
-	test('is always at least one sample long', () => {
-		assert.deepEqual(Array.from(create_pulse_click_shape(8000, 0.00001)), [1]);
+	test('ends with the fraction of a sample the duration ends partway through', () => {
+		assert.deepEqual(Array.from(create_pulse_click_shape(1000, 0.0025)), [1, 1, 0.5]);
+	});
+
+	test('is one quieter sample when shorter than a sample', () => {
+		const shape = create_pulse_click_shape(8000, 0.00001);
+		assert.strictEqual(shape.length, 1);
+		assert_close(shape[0]!, 0.08);
+	});
+
+	test('adds no sample for float error', () => {
+		// 0.001 * 48000 is a hair over 48 in floating point
+		assert.strictEqual(create_pulse_click_shape(48000, 0.001).length, 48);
 	});
 });
 
@@ -100,6 +272,12 @@ describe('create_pulse_soft_click_shape', () => {
 			assert_close(shape[i]!, shape[47 - i]!);
 			if (i > 0) assert.ok(shape[i]! > shape[i - 1]!);
 		}
+	});
+
+	test('is one quieter sample when shorter than a sample', () => {
+		const shape = create_pulse_soft_click_shape(8000, 0.00001);
+		assert.strictEqual(shape.length, 1);
+		assert_close(shape[0]!, 0.08);
 	});
 
 	test('carries less energy than the click it softens', () => {
@@ -130,16 +308,59 @@ describe('create_pulse_pip_shape', () => {
 		const mean = shape.reduce((sum, v) => sum + v, 0) / shape.length;
 		assert_close(mean, 0, 1e-3);
 	});
+
+	const energy = (shape: Float32Array): number => shape.reduce((sum, v) => sum + v * v, 0);
+
+	test.each(pulse_waveforms.map((w) => [w]))('a %s pip never clips', (waveform) => {
+		for (const frequency of [55, 440, 4000]) {
+			const shape = create_pulse_pip_shape(48000, frequency, 0.02, waveform);
+			assert.ok(to_peak(shape) <= 1 + 1e-6);
+			assert.ok(to_peak(shape) > 0.5);
+		}
+	});
+
+	test('a square pip carries about the energy of a sine pip', () => {
+		const sine = energy(create_pulse_pip_shape(48000, 440, 0.02, 'sine'));
+		const square = energy(create_pulse_pip_shape(48000, 440, 0.02, 'square'));
+		assert.ok(Math.abs(square / sine - 1) < 0.1, `square/sine energy ${square / sine}`);
+	});
+
+	test('a square pip follows the sign of its sine', () => {
+		const sine = create_pulse_pip_shape(48000, 100, 0.02, 'sine');
+		const square = create_pulse_pip_shape(48000, 100, 0.02, 'square');
+		// away from the edges of each half cycle, where the band-limited square crosses zero
+		for (let i = 0; i < sine.length; i++) {
+			if (Math.abs(sine[i]!) > 0.2) assert.strictEqual(Math.sign(square[i]!), Math.sign(sine[i]!));
+		}
+	});
+
+	test('leaves out the harmonics that would alias', () => {
+		// above a third of the Nyquist frequency a square has only its fundamental, so it's a sine
+		const sine = create_pulse_pip_shape(48000, 9000, 0.005, 'sine');
+		const square = create_pulse_pip_shape(48000, 9000, 0.005, 'square');
+		const scale = (4 / Math.PI) * PULSE_WAVEFORM_LEVELS.square;
+		for (let i = 0; i < sine.length; i++) assert_close(square[i]!, sine[i]! * scale, 1e-5);
+	});
 });
 
 describe('create_pulse_gate_shape', () => {
-	test('is on for half of a period', () => {
+	test('is on for half of a period by default', () => {
 		assert.strictEqual(create_pulse_gate_shape(48000, 40).length, 600);
 		assert.strictEqual(create_pulse_gate_shape(48000, 100).length, 240);
 	});
 
+	test('reaches a sliver of a period at either end of the duty', () => {
+		assert.strictEqual(create_pulse_gate_shape(48000, 40, PULSE_DUTY_MIN).length, 12);
+		assert.strictEqual(create_pulse_gate_shape(48000, 40, PULSE_DUTY_MAX).length, 1188);
+	});
+
+	test('is on for the duty share of a period', () => {
+		assert.strictEqual(create_pulse_gate_shape(48000, 40, 0.25).length, 300);
+		assert.strictEqual(create_pulse_gate_shape(48000, 40, 0.9).length, 1080);
+	});
+
 	test('ramps up and down at the edges and holds full between', () => {
-		const shape = create_pulse_gate_shape(48000, 40, 0.001);
+		const shape = create_pulse_gate_shape(48000, 40, 0.5, 0.001);
 		assert.ok(shape[0]! < 0.01);
 		assert.ok(shape.at(-1)! < 0.01);
 		for (let i = 1; i < 48; i++) assert.ok(shape[i]! > shape[i - 1]!);
@@ -148,7 +369,7 @@ describe('create_pulse_gate_shape', () => {
 	});
 
 	test('shortens the ramps to fit a gate that is too brief for them', () => {
-		const shape = create_pulse_gate_shape(1000, 100, 0.01);
+		const shape = create_pulse_gate_shape(1000, 100, 0.5, 0.01);
 		assert.strictEqual(shape.length, 5);
 		assert.strictEqual(shape[2], 1);
 		assert.ok(shape[0]! < shape[1]! && shape[1]! < 1);
@@ -225,6 +446,109 @@ describe('create_pulse_train_samples', () => {
 	});
 });
 
+describe('to_pulse_loudness', () => {
+	const sine = (frequency: number, sample_rate = 48000): Float32Array => {
+		const samples = new Float32Array(sample_rate);
+		for (let i = 0; i < samples.length; i++) {
+			samples[i] = Math.sin((2 * Math.PI * frequency * i) / sample_rate);
+		}
+		return samples;
+	};
+
+	test('hears low frequencies far less than the middle', () => {
+		const ratio_db = (a: number, b: number): number =>
+			10 * Math.log10(to_pulse_loudness(sine(a), 48000) / to_pulse_loudness(sine(b), 48000));
+		// A-weighting is about -34.5 dB at 40 Hz and -19.1 dB at 100 Hz relative to 1 kHz
+		assert_close(ratio_db(40, 1000), -34.5, 0.5);
+		assert_close(ratio_db(100, 1000), -19.1, 0.5);
+		assert_close(ratio_db(2000, 1000), 1.2, 0.5);
+	});
+
+	test('ignores a constant offset', () => {
+		assert.strictEqual(to_pulse_loudness(new Float32Array(48000).fill(0.5), 48000) < 1e-6, true);
+	});
+});
+
+describe('to_pulse_gate_level', () => {
+	/**
+	 * Renders a second of a gated sine and measures its power, the way it's heard.
+	 */
+	const gated_power = (duty: number, depth: number, level: number): number => {
+		const gate = create_pulse_train_samples(48000, 40, create_pulse_gate_shape(48000, 40, duty));
+		let sum = 0;
+		for (let i = 0; i < gate.length; i++) {
+			const envelope = level * (1 - depth + depth * gate[i]!);
+			sum += (envelope * Math.sin((2 * Math.PI * 1000 * i) / 48000)) ** 2;
+		}
+		return sum / gate.length;
+	};
+
+	test('is exactly 1 at the default duty', () => {
+		assert.strictEqual(to_pulse_gate_level(48000, 40, 0.5, 1), 1);
+	});
+
+	const cases: Array<[duty: number, depth: number]> = [
+		[0.2, 1],
+		[0.9, 1],
+		[0.1, 0.5],
+		[0.99, 0.3]
+	];
+	test.each(cases)('keeps the power of the default duty at %f with depth %f', (duty, depth) => {
+		const reference = gated_power(0.5, depth, 1);
+		const power = gated_power(duty, depth, to_pulse_gate_level(48000, 40, duty, depth));
+		assert_close(power / reference, 1, 0.01);
+	});
+
+	test('changes nothing with no depth', () => {
+		assert_close(to_pulse_gate_level(48000, 40, 0.1, 0), 1);
+	});
+
+	test('is capped for the narrowest duty', () => {
+		assert.strictEqual(to_pulse_gate_level(48000, 40, PULSE_DUTY_MIN, 1), PULSE_WIDTH_LEVEL_MAX);
+	});
+});
+
+describe('create_pulse_train_loop', () => {
+	test('is the train of the shape at the default width, without its offset', () => {
+		const samples = train_loop('click', 48000, { rate: 40 });
+		const plain = create_pulse_train_samples(48000, 40, create_pulse_click_shape(48000));
+		const offset = 40 / 1000; // 1 ms on in each 25 ms
+		for (let i = 0; i < samples.length; i++) assert_close(samples[i]!, plain[i]! - offset);
+	});
+
+	test('has no constant offset at any width', () => {
+		for (const width of [0.02, 1, 12, 24.9]) {
+			const samples = train_loop('click', 48000, { rate: 40, width });
+			const mean = samples.reduce((sum, v) => sum + v, 0) / samples.length;
+			assert_close(mean, 0, 1e-4);
+		}
+	});
+
+	const level_cases: Array<[sound: PulseTrainSound, width: number]> = [
+		['click', 0.05],
+		['click', 4],
+		['click', 12.5], // a square wave, whose power is mostly in the barely heard fundamental
+		['click', 20],
+		['click', 24.9],
+		['soft_click', 0.5],
+		['soft_click', PULSE_SOFT_CLICK_WIDTH_MAX],
+		['pip', 1],
+		['pip', 20]
+	];
+	test.each(level_cases)('a %s %f ms wide is as loud as at its default width', (sound, width) => {
+		const reference = to_pulse_loudness(train_loop(sound, 48000, { rate: 40 }), 48000);
+		const loudness = to_pulse_loudness(train_loop(sound, 48000, { rate: 40, width }), 48000);
+		assert_close(loudness / reference, 1, 1e-3);
+	});
+
+	test('turns up the narrowest click only as far as the cap', () => {
+		const samples = train_loop('click', 48000, { rate: 40, width: 0.02 });
+		const reference = to_pulse_loudness(train_loop('click', 48000, { rate: 40 }), 48000);
+		assert.ok(to_pulse_loudness(samples, 48000) < reference);
+		assert.ok(to_peak(samples) <= PULSE_WIDTH_LEVEL_MAX);
+	});
+});
+
 describe('create_pulse_noise_samples', () => {
 	test('fills the duration and peaks at full scale', () => {
 		const samples = create_pulse_noise_samples(8000, create_random_alea('noise'), 0.5);
@@ -285,10 +609,7 @@ describe('start_pulse', () => {
 		const source = audio.buffer_sources[0]!;
 		assert.ok(source.loop);
 		assert.ok(source.buffer?.samples);
-		assert.deepEqual(
-			source.buffer.samples,
-			create_pulse_train_samples(48000, 40, create_pulse_click_shape(48000))
-		);
+		assert.deepEqual(source.buffer.samples, train_loop('click', 48000, { rate: 40 }));
 		assert.strictEqual(source.buffer.sampleRate, 48000);
 		assert.deepEqual(source.connect.mock.calls, [[audio.gains[0]]]);
 		assert.deepEqual(source.start.mock.calls, [[0]]);
@@ -303,10 +624,7 @@ describe('start_pulse', () => {
 		const [first, second] = audio.buffer_sources as [any, any];
 		assert.deepEqual(first.stop.mock.calls, [[3]]);
 		assert.deepEqual(second.start.mock.calls, [[3]]);
-		assert.deepEqual(
-			second.buffer.samples,
-			create_pulse_train_samples(48000, 20, create_pulse_click_shape(48000))
-		);
+		assert.deepEqual(second.buffer.samples, train_loop('click', 48000, { rate: 20 }));
 		assert.strictEqual(second.stop.mock.calls.length, 0);
 	});
 
@@ -318,13 +636,17 @@ describe('start_pulse', () => {
 		assert.ok(carrier && modulator);
 		assert.deepEqual(carrier.frequency.setValueAtTime.mock.calls, [[440, 0]]);
 		assert.deepEqual(modulator.frequency.setValueAtTime.mock.calls, [[40, 0]]);
-		const [output, envelope, depth] = audio.gains;
-		assert.ok(output && envelope && depth);
-		// the envelope rests at the depth of the swing, so the gain reaches silence without inverting
-		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, depth.gain.setValueAtTime.mock.calls);
-		assert.deepEqual(modulator.connect.mock.calls, [[depth]]);
-		assert.deepEqual(depth.connect.mock.calls, [[envelope.gain]]);
-		assert.deepEqual(carrier.connect.mock.calls, [[envelope]]);
+		const [output, envelope, level, swing] = audio.gains;
+		assert.ok(output && envelope && level && swing);
+		// the envelope rests at the size of the swing, so the gain reaches silence without inverting
+		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, swing.gain.setValueAtTime.mock.calls);
+		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL / 2, 0]]);
+		assert.deepEqual(modulator.connect.mock.calls, [[swing]]);
+		assert.deepEqual(swing.connect.mock.calls, [[envelope.gain]]);
+		assert.strictEqual(carrier.type, 'sine');
+		assert.deepEqual(carrier.connect.mock.calls, [[level]]);
+		assert.deepEqual(level.gain.setValueAtTime.mock.calls, [[1, 0]]);
+		assert.deepEqual(level.connect.mock.calls, [[envelope]]);
 		assert.deepEqual(envelope.connect.mock.calls, [[output]]);
 		assert.strictEqual(carrier.start.mock.calls.length, 1);
 		assert.strictEqual(modulator.start.mock.calls.length, 1);
@@ -374,7 +696,7 @@ describe('start_pulse', () => {
 		assert.strictEqual(audio.oscillators.length, 0);
 		assert.deepEqual(
 			audio.buffer_sources[0]!.buffer!.samples,
-			create_pulse_train_samples(48000, 40, create_pulse_soft_click_shape(48000))
+			train_loop('soft_click', 48000, { rate: 40 })
 		);
 	});
 
@@ -384,7 +706,7 @@ describe('start_pulse', () => {
 		assert.strictEqual(audio.oscillators.length, 0);
 		assert.deepEqual(
 			audio.buffer_sources[0]!.buffer!.samples,
-			create_pulse_train_samples(48000, 40, create_pulse_pip_shape(48000, 880))
+			train_loop('pip', 48000, { rate: 40, pitch: 81 })
 		);
 	});
 
@@ -399,15 +721,9 @@ describe('start_pulse', () => {
 		const [first, second, third] = audio.buffer_sources as [any, any, any];
 		assert.deepEqual(first.stop.mock.calls, [[1]]);
 		assert.deepEqual(second.start.mock.calls, [[1]]);
-		assert.deepEqual(
-			second.buffer.samples,
-			create_pulse_train_samples(48000, 40, create_pulse_pip_shape(48000, 220))
-		);
+		assert.deepEqual(second.buffer.samples, train_loop('pip', 48000, { rate: 40, pitch: 57 }));
 		assert.deepEqual(second.stop.mock.calls, [[2]]);
-		assert.deepEqual(
-			third.buffer.samples,
-			create_pulse_train_samples(48000, 20, create_pulse_pip_shape(48000, 220))
-		);
+		assert.deepEqual(third.buffer.samples, train_loop('pip', 48000, { rate: 20, pitch: 57 }));
 	});
 
 	test('gated_tone switches a carrier on and off with a looping gate', () => {
@@ -416,17 +732,18 @@ describe('start_pulse', () => {
 		assert.strictEqual(audio.oscillators.length, 1);
 		const carrier = audio.oscillators[0]!;
 		assert.deepEqual(carrier.frequency.setValueAtTime.mock.calls, [[220, 0]]);
-		const [output, envelope, depth] = audio.gains;
-		assert.ok(output && envelope && depth);
+		const [output, envelope, level, swing] = audio.gains;
+		assert.ok(output && envelope && level && swing);
 		// the envelope rests at silence and the gate lifts it to the tone level
 		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, [[0, 0]]);
-		assert.deepEqual(depth.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL, 0]]);
-		assert.deepEqual(depth.connect.mock.calls, [[envelope.gain]]);
-		assert.deepEqual(carrier.connect.mock.calls, [[envelope]]);
+		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL, 0]]);
+		assert.deepEqual(swing.connect.mock.calls, [[envelope.gain]]);
+		assert.deepEqual(carrier.connect.mock.calls, [[level]]);
+		assert.deepEqual(level.connect.mock.calls, [[envelope]]);
 		assert.deepEqual(envelope.connect.mock.calls, [[output]]);
 		const gate = audio.buffer_sources[0]!;
 		assert.ok(gate.loop);
-		assert.deepEqual(gate.connect.mock.calls, [[depth]]);
+		assert.deepEqual(gate.connect.mock.calls, [[swing]]);
 		assert.deepEqual(
 			gate.buffer!.samples,
 			create_pulse_train_samples(48000, 40, create_pulse_gate_shape(48000, 40))
@@ -454,8 +771,8 @@ describe('start_pulse', () => {
 	test('noise swells a loop of noise at the rate', () => {
 		const audio = create_fake_pulse_audio(8000);
 		start_pulse(audio.ac, { sound: 'noise', rate: 40, random: create_random_alea('noise') });
-		const [output, envelope, depth] = audio.gains;
-		assert.ok(output && envelope && depth);
+		const [output, envelope, swing] = audio.gains;
+		assert.ok(output && envelope && swing);
 		const noise = audio.buffer_sources[0]!;
 		assert.ok(noise.loop);
 		assert.deepEqual(noise.connect.mock.calls, [[envelope]]);
@@ -465,12 +782,12 @@ describe('start_pulse', () => {
 		);
 		// the noise swells to full, not to the tone level
 		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, [[0.5, 0]]);
-		assert.deepEqual(depth.gain.setValueAtTime.mock.calls, [[0.5, 0]]);
+		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[0.5, 0]]);
 		assert.strictEqual(audio.oscillators.length, 1);
 		const modulator = audio.oscillators[0]!;
 		assert.deepEqual(modulator.frequency.setValueAtTime.mock.calls, [[40, 0]]);
-		assert.deepEqual(modulator.connect.mock.calls, [[depth]]);
-		assert.deepEqual(depth.connect.mock.calls, [[envelope.gain]]);
+		assert.deepEqual(modulator.connect.mock.calls, [[swing]]);
+		assert.deepEqual(swing.connect.mock.calls, [[envelope.gain]]);
 	});
 
 	test('noise glides its modulator when the rate changes and ignores the pitch', () => {
@@ -483,6 +800,136 @@ describe('start_pulse', () => {
 		assert.deepEqual(audio.oscillators[0]!.frequency.setTargetAtTime.mock.calls, [
 			[8, 1, SMOOTH_GAIN_TIME_CONSTANT]
 		]);
+	});
+
+	test('click renders its clicks at the width and swaps when it changes', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40, width: 2 });
+		assert.deepEqual(
+			audio.buffer_sources[0]!.buffer!.samples,
+			train_loop('click', 48000, { rate: 40, width: 2 })
+		);
+		audio.set_time(1);
+		voice.set_width(0.5);
+		assert.strictEqual(audio.buffer_sources.length, 2);
+		assert.deepEqual(audio.buffer_sources[0]!.stop.mock.calls, [[1]]);
+		assert.deepEqual(
+			audio.buffer_sources[1]!.buffer!.samples,
+			train_loop('click', 48000, { rate: 40, width: 0.5 })
+		);
+	});
+
+	test('a width longer than a period is shortened to fit', () => {
+		const audio = create_fake_pulse_audio(48000);
+		start_pulse(audio.ac, { sound: 'pip', rate: 100, width: 50 });
+		assert.deepEqual(
+			audio.buffer_sources[0]!.buffer!.samples,
+			train_loop('pip', 48000, { rate: 100, width: 10 })
+		);
+	});
+
+	test('a click never becomes a constant offset with no sound', () => {
+		const audio = create_fake_pulse_audio(48000);
+		start_pulse(audio.ac, { sound: 'click', rate: 40, width: 25 });
+		const samples = audio.buffer_sources[0]!.buffer!.samples!;
+		assert.ok(audible_power_of(samples) > 0);
+	});
+
+	test('pip renders and swaps its waveform', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'pip', rate: 40, waveform: 'square' });
+		assert.deepEqual(
+			audio.buffer_sources[0]!.buffer!.samples,
+			train_loop('pip', 48000, { rate: 40, waveform: 'square' })
+		);
+		voice.set_waveform('sawtooth');
+		assert.deepEqual(
+			audio.buffer_sources[1]!.buffer!.samples,
+			train_loop('pip', 48000, { rate: 40, waveform: 'sawtooth' })
+		);
+	});
+
+	test('click ignores the duty, depth, and waveform', () => {
+		const audio = create_fake_pulse_audio();
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40 });
+		voice.set_duty(0.25);
+		voice.set_depth(0.5);
+		voice.set_waveform('square');
+		assert.strictEqual(audio.buffer_sources.length, 1);
+		assert.strictEqual(audio.gains.length, 1);
+	});
+
+	test('tone swells by the depth and glides when it changes', () => {
+		const audio = create_fake_pulse_audio();
+		const voice = start_pulse(audio.ac, { sound: 'tone', rate: 40, depth: 0.5 });
+		const [, envelope, , swing] = audio.gains;
+		assert.ok(envelope && swing);
+		// swings a quarter of the level each way from three quarters, so it dips to half
+		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL / 4, 0]]);
+		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, [[(PULSE_TONE_LEVEL * 3) / 4, 0]]);
+		audio.set_time(2);
+		voice.set_depth(0);
+		assert.deepEqual(swing.gain.setTargetAtTime.mock.calls, [[0, 2, SMOOTH_GAIN_TIME_CONSTANT]]);
+		assert.deepEqual(envelope.gain.setTargetAtTime.mock.calls, [
+			[PULSE_TONE_LEVEL, 2, SMOOTH_GAIN_TIME_CONSTANT]
+		]);
+	});
+
+	test('tone sets its waveform and evens out its loudness', () => {
+		const audio = create_fake_pulse_audio();
+		const voice = start_pulse(audio.ac, { sound: 'tone', rate: 40, waveform: 'square' });
+		const carrier = audio.oscillators[0]!;
+		const level = audio.gains[2]!;
+		assert.strictEqual(carrier.type, 'square');
+		assert.deepEqual(level.gain.setValueAtTime.mock.calls, [[PULSE_WAVEFORM_LEVELS.square, 0]]);
+		audio.set_time(1);
+		voice.set_waveform('triangle');
+		assert.strictEqual(carrier.type, 'triangle');
+		assert.deepEqual(level.gain.setTargetAtTime.mock.calls, [
+			[PULSE_WAVEFORM_LEVELS.triangle, 1, SMOOTH_GAIN_TIME_CONSTANT]
+		]);
+	});
+
+	test('gated_tone rests at the floor of the depth', () => {
+		const audio = create_fake_pulse_audio();
+		start_pulse(audio.ac, { sound: 'gated_tone', rate: 40, depth: 0.25 });
+		const [, envelope, , swing] = audio.gains;
+		assert.ok(envelope && swing);
+		assert.deepEqual(swing.gain.setValueAtTime.mock.calls, [[PULSE_TONE_LEVEL / 4, 0]]);
+		assert.deepEqual(envelope.gain.setValueAtTime.mock.calls, [[(PULSE_TONE_LEVEL * 3) / 4, 0]]);
+	});
+
+	test('gated_tone gates for the duty and swaps when it changes', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'gated_tone', rate: 40, duty: 0.25 });
+		assert.deepEqual(
+			audio.buffer_sources[0]!.buffer!.samples,
+			create_pulse_train_samples(48000, 40, create_pulse_gate_shape(48000, 40, 0.25))
+		);
+		voice.set_duty(0.75);
+		assert.strictEqual(audio.buffer_sources.length, 2);
+		assert.deepEqual(
+			audio.buffer_sources[1]!.buffer!.samples,
+			create_pulse_train_samples(48000, 40, create_pulse_gate_shape(48000, 40, 0.75))
+		);
+		// turned back down from the narrow duty's boost to below the default level
+		const swing = audio.gains[3]!;
+		const leveled = to_pulse_gate_level(48000, 40, 0.75, 1);
+		assert.ok(leveled < 1);
+		assert.deepEqual(swing.gain.setTargetAtTime.mock.calls.at(-1), [
+			PULSE_TONE_LEVEL * leveled,
+			0,
+			SMOOTH_GAIN_TIME_CONSTANT
+		]);
+		voice.set_width(10); // ignored, the duty is its width
+		assert.strictEqual(audio.buffer_sources.length, 2);
+	});
+
+	test('noise ignores the waveform', () => {
+		const audio = create_fake_pulse_audio(8000);
+		const voice = start_pulse(audio.ac, { sound: 'noise', rate: 40 });
+		voice.set_waveform('square');
+		assert.strictEqual(audio.oscillators[0]!.type, 'sine');
 	});
 
 	const stop_cases: Array<[sound: PulseSound]> = pulse_sounds.map((sound) => [sound]);
@@ -535,6 +982,7 @@ describe('start_pulse', () => {
 		voice.stop();
 		voice.set_rate(20);
 		voice.set_pitch(60);
+		voice.set_width(5);
 		voice.set_volume(1);
 		assert.strictEqual(audio.buffer_sources.length, 1);
 		assert.strictEqual(audio.buffer_sources[0]!.stop.mock.calls.length, 1);
