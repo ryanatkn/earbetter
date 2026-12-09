@@ -11,6 +11,14 @@ import {
 	create_pulse_soft_click_shape,
 	create_pulse_train_loop,
 	create_pulse_train_samples,
+	create_pulse_swell_wave,
+	to_pulse_swell_exponent,
+	to_pulse_swell_level,
+	to_pulse_swell_value,
+	pulse_sound_has_sharpness,
+	PulseSharpness,
+	PULSE_SWELL_EXPONENT_MAX,
+	type PulseSwellWave,
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_WIDTHS,
 	PULSE_WIDTH_LEVEL_MAX,
@@ -520,6 +528,91 @@ describe('to_pulse_gate_level', () => {
 	});
 });
 
+test('PulseSharpness spans a sine swell to the narrowest', () => {
+	assert.deepEqual(s.parse(PulseSharpness, 0), { ok: true, value: 0 });
+	assert.deepEqual(s.parse(PulseSharpness, 0.555), { ok: true, value: 0.56 });
+	assert.ok(!s.parse(PulseSharpness, -0.1).ok);
+	assert.ok(!s.parse(PulseSharpness, 1.1).ok);
+});
+
+test('pulse_sound_has_sharpness is true for the sounds that swell', () => {
+	assert.deepEqual(
+		pulse_sounds.filter((sound) => pulse_sound_has_sharpness(sound)),
+		['tone', 'noise']
+	);
+});
+
+test('to_pulse_swell_exponent spans a sine swell to the sharpest', () => {
+	assert.strictEqual(to_pulse_swell_exponent(0), 1);
+	assert.strictEqual(to_pulse_swell_exponent(0.5), Math.sqrt(PULSE_SWELL_EXPONENT_MAX));
+	assert.strictEqual(to_pulse_swell_exponent(1), PULSE_SWELL_EXPONENT_MAX);
+});
+
+describe('create_pulse_swell_wave', () => {
+	// plays the wave like an oscillator does, then undoes the doubling and centering
+	const to_swell = (wave: PulseSwellWave, phase: number): number => {
+		let sum = 0;
+		for (let k = 1; k < wave.real.length; k++) sum += wave.real[k]! * Math.cos(k * phase);
+		return sum / 2 + wave.mean;
+	};
+
+	test('is exactly a sine with no sharpness', () => {
+		const wave = create_pulse_swell_wave(0);
+		assert.deepEqual(wave.real, new Float32Array([0, 1]));
+		assert.strictEqual(wave.mean, 0.5);
+		assert.strictEqual(wave.power, 0.375);
+	});
+
+	test.each([0.01, 0.25, 0.5, 0.77, 1])('rebuilds the swell at sharpness %f', (sharpness) => {
+		const wave = create_pulse_swell_wave(sharpness);
+		const exponent = to_pulse_swell_exponent(sharpness);
+		assert.ok(wave.imag.every((v) => v === 0));
+		for (let i = 0; i < 64; i++) {
+			const phase = (2 * Math.PI * i) / 64;
+			// an exponent between whole numbers has faint harmonics past the ones kept
+			assert.closeTo(to_swell(wave, phase), to_pulse_swell_value(phase, exponent), 1e-4);
+		}
+	});
+
+	test('narrows as it sharpens, so it averages lower', () => {
+		const means = [0, 0.25, 0.5, 0.75, 1].map((v) => create_pulse_swell_wave(v).mean);
+		for (let i = 1; i < means.length; i++) assert.isBelow(means[i]!, means[i - 1]!);
+	});
+});
+
+describe('to_pulse_swell_level', () => {
+	const swell_power = (sharpness: number, depth: number, level: number): number => {
+		const exponent = to_pulse_swell_exponent(sharpness);
+		let sum = 0;
+		for (let i = 0; i < 4096; i++) {
+			const v = to_pulse_swell_value((2 * Math.PI * i) / 4096, exponent);
+			sum += (level * (1 - depth + depth * v)) ** 2;
+		}
+		return sum / 4096;
+	};
+
+	test('is exactly 1 for a sine swell', () => {
+		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(0), 1), 1);
+		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(0), 0.3), 1);
+	});
+
+	const cases: Array<[sharpness: number, depth: number]> = [
+		[0.5, 1],
+		[1, 1],
+		[1, 0.5],
+		[0.25, 0.1]
+	];
+	test.each(cases)('keeps the power of a sine swell at %f with depth %f', (sharpness, depth) => {
+		const level = to_pulse_swell_level(create_pulse_swell_wave(sharpness), depth);
+		assert.isAtMost(level, PULSE_WIDTH_LEVEL_MAX);
+		assert.closeTo(swell_power(sharpness, depth, level), swell_power(0, depth, 1), 1e-6);
+	});
+
+	test('changes nothing with no depth', () => {
+		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(1), 0), 1);
+	});
+});
+
 describe('create_pulse_train_loop', () => {
 	test('is the train of the shape at the default width, without its offset', () => {
 		const samples = train_loop('click', 48000, { rate: 40 });
@@ -642,7 +735,7 @@ describe('start_pulse', () => {
 
 	test('tone modulates the loudness of a carrier at the rate', () => {
 		const audio = create_fake_pulse_audio();
-		start_pulse(audio.ac, { sound: 'tone', rate: 40 });
+		start_pulse(audio.ac, { sound: 'tone', rate: 40, sharpness: 0 });
 		assert.strictEqual(audio.buffer_sources.length, 0);
 		const [carrier, modulator] = audio.oscillators;
 		assert.ok(carrier && modulator);
@@ -782,7 +875,12 @@ describe('start_pulse', () => {
 
 	test('noise swells a loop of noise at the rate', () => {
 		const audio = create_fake_pulse_audio(8000);
-		start_pulse(audio.ac, { sound: 'noise', rate: 40, random: create_random_alea('noise') });
+		start_pulse(audio.ac, {
+			sound: 'noise',
+			rate: 40,
+			sharpness: 0,
+			random: create_random_alea('noise')
+		});
 		const [output, envelope, swing] = audio.gains;
 		assert.ok(output && envelope && swing);
 		const noise = audio.buffer_sources[0]!;
@@ -873,7 +971,7 @@ describe('start_pulse', () => {
 
 	test('tone swells by the depth and glides when it changes', () => {
 		const audio = create_fake_pulse_audio();
-		const voice = start_pulse(audio.ac, { sound: 'tone', rate: 40, depth: 0.5 });
+		const voice = start_pulse(audio.ac, { sound: 'tone', rate: 40, depth: 0.5, sharpness: 0 });
 		const [, envelope, , swing] = audio.gains;
 		assert.ok(envelope && swing);
 		// swings a quarter of the level each way from three quarters, so it dips to half
@@ -884,6 +982,33 @@ describe('start_pulse', () => {
 		assert.deepEqual(swing.gain.setTargetAtTime.mock.calls, [[0, 2, SMOOTH_GAIN_TIME_CONSTANT]]);
 		assert.deepEqual(envelope.gain.setTargetAtTime.mock.calls, [
 			[PULSE_TONE_LEVEL, 2, SMOOTH_GAIN_TIME_CONSTANT]
+		]);
+	});
+
+	test('tone swells in the shape of the sharpness and swaps it when it changes', () => {
+		const audio = create_fake_pulse_audio();
+		const voice = start_pulse(audio.ac, { sound: 'tone', rate: 40, sharpness: 0.5 });
+		const [, envelope, , swing] = audio.gains;
+		const modulator = audio.oscillators[1];
+		assert.ok(envelope && swing && modulator);
+		const wave = create_pulse_swell_wave(0.5);
+		assert.deepEqual(modulator.setPeriodicWave.mock.calls, [
+			[{ real: wave.real, imag: wave.imag, constraints: { disableNormalization: true } }]
+		]);
+		// the swell's highest reaches the leveled tone and its lowest reaches silence
+		const leveled = PULSE_TONE_LEVEL * to_pulse_swell_level(wave, 1);
+		const swing_value = swing.gain.setValueAtTime.mock.calls[0]![0];
+		const rest_value = envelope.gain.setValueAtTime.mock.calls[0]![0];
+		assert.closeTo(rest_value + swing_value * 2 * (1 - wave.mean), leveled, 1e-9);
+		assert.closeTo(rest_value - swing_value * 2 * wave.mean, 0, 1e-9);
+		audio.set_time(2);
+		voice.set_sharpness(0);
+		assert.deepEqual(modulator.setPeriodicWave.mock.calls[1]![0].real, new Float32Array([0, 1]));
+		assert.deepEqual(swing.gain.setTargetAtTime.mock.calls, [
+			[PULSE_TONE_LEVEL / 2, 2, SMOOTH_GAIN_TIME_CONSTANT]
+		]);
+		assert.deepEqual(envelope.gain.setTargetAtTime.mock.calls, [
+			[PULSE_TONE_LEVEL / 2, 2, SMOOTH_GAIN_TIME_CONSTANT]
 		]);
 	});
 

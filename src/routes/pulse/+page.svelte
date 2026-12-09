@@ -4,11 +4,16 @@
 	import { resolve } from '$app/paths';
 
 	import { audio_context_context } from '#lib/audio_context.ts';
-	import { pulse_sound_has_depth, pulse_sound_is_pitched } from '#lib/pulse.ts';
+	import {
+		pulse_sound_has_depth,
+		pulse_sound_has_sharpness,
+		pulse_sound_is_pitched
+	} from '#lib/pulse.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
 	import PulseDepthControl from '#lib/PulseDepthControl.svelte';
 	import PulsePitchControl from '#lib/PulsePitchControl.svelte';
 	import PulseRateControl from '#lib/PulseRateControl.svelte';
+	import PulseSharpnessControl from '#lib/PulseSharpnessControl.svelte';
 	import PulseSoundControl from '#lib/PulseSoundControl.svelte';
 	import PulseWaveformControl from '#lib/PulseWaveformControl.svelte';
 	import PulseWidthControl from '#lib/PulseWidthControl.svelte';
@@ -55,6 +60,10 @@
 			/>
 			<PulseSoundControl bind:sound={pulse.sound} />
 			<PulseDepthControl bind:depth={pulse.depth} disabled={!pulse_sound_has_depth(pulse.sound)} />
+			<PulseSharpnessControl
+				bind:sharpness={pulse.sharpness}
+				disabled={!pulse_sound_has_sharpness(pulse.sound)}
+			/>
 			<PulseWaveformControl
 				bind:waveform={pulse.waveform}
 				disabled={!pulse_sound_is_pitched(pulse.sound)}

@@ -36,9 +36,10 @@ export const DEFAULT_PULSE_RATE: PulseRate = 40;
  * - `click` is a train of short clicks
  * - `soft_click` is the same with rounded edges, so it's duller and less harsh
  * - `pip` is a train of very short bursts of a tone
- * - `tone` is a steady tone whose loudness swells and fades once per pulse
+ * - `tone` is a steady tone whose loudness swells and fades once per pulse,
+ *   in a shape set by `PulseSharpness`
  * - `gated_tone` is a tone switched on and off once per pulse
- * - `noise` is a steady hiss whose loudness swells and fades once per pulse
+ * - `noise` is a steady hiss whose loudness swells and fades once per pulse, like `tone`
  */
 export const pulse_sounds = ['click', 'soft_click', 'pip', 'tone', 'gated_tone', 'noise'] as const;
 export const PulseSound = s.one_of(pulse_sounds);
@@ -73,6 +74,12 @@ export const pulse_sound_is_pitched = (sound: PulseSound): boolean =>
  */
 export const pulse_sound_has_depth = (sound: PulseSound): sound is PulseModulatedSound =>
 	!pulse_sound_is_train(sound);
+
+/**
+ * Whether the loudness of `sound` swells and fades, so `PulseSharpness` affects it.
+ */
+export const pulse_sound_has_sharpness = (sound: PulseSound): boolean =>
+	sound === 'tone' || sound === 'noise';
 
 /**
  * About a sample at the common sample rates, 48 kHz and 44.1 kHz.
@@ -231,6 +238,147 @@ export const PulseDepth = s.flavor(
 export type PulseDepth = s.Infer<typeof PulseDepth>;
 
 export const DEFAULT_PULSE_DEPTH: PulseDepth = 1;
+
+/**
+ * How narrow each swell of loudness is for the sounds that swell, see `pulse_sound_has_sharpness`.
+ * At `0` the loudness follows a sine, spending as long loud as quiet,
+ * and toward `1` each swell narrows to a brief peak with a long quiet stretch between,
+ * approaching a `pip`.
+ */
+export const PulseSharpness = s.flavor(
+	s.pipe(
+		s.number,
+		s.min_value(0),
+		s.max_value(1),
+		s.transform((v: number) => round(v, 2))
+	),
+	'PulseSharpness'
+);
+export type PulseSharpness = s.Infer<typeof PulseSharpness>;
+
+/**
+ * Partway, because brain responses that follow the rate are reported to be stronger
+ * for swells with a longer quiet stretch than a sine's, and it still sounds like a swell.
+ */
+export const DEFAULT_PULSE_SHARPNESS: PulseSharpness = 0.5; // TODO tune, the studies don't share one shape
+
+/**
+ * The exponent of the sharpest swell, see `to_pulse_swell_exponent`.
+ * At this a swell is above half loudness for about an eighth of a period.
+ */
+export const PULSE_SWELL_EXPONENT_MAX = 16;
+
+/**
+ * Converts a sharpness to the exponent its swell raises a sine swell to, from `1` up to
+ * `PULSE_SWELL_EXPONENT_MAX`, exponentially so the swell narrows evenly along the sharpness.
+ */
+export const to_pulse_swell_exponent = (sharpness: PulseSharpness): number =>
+	PULSE_SWELL_EXPONENT_MAX ** sharpness;
+
+/**
+ * The loudness of a swell at `phase`, from silence up to `1` at phase `0`.
+ * It's a sine swell raised to `exponent`, the exponential envelope of hearing research.
+ * @param phase - in radians
+ * @param exponent - see `to_pulse_swell_exponent`
+ */
+export const to_pulse_swell_value = (phase: number, exponent: number): number =>
+	((1 + Math.cos(phase)) / 2) ** exponent;
+
+/**
+ * How many harmonics a swell is made from, more than the sharpest swell has above the noise floor.
+ */
+const PULSE_SWELL_HARMONICS = 32;
+
+/**
+ * How many points of a swell are measured to find its harmonics,
+ * enough that the ones past `PULSE_SWELL_HARMONICS` don't fold back into them.
+ */
+const PULSE_SWELL_RESOLUTION = 1024;
+
+/**
+ * A swell as the harmonics of an oscillator, which can't hold a constant offset,
+ * so the oscillator plays the swell centered on its `mean` and doubled:
+ * it swings from `-2 * mean` up to `2 * (1 - mean)`, which for a sine swell is `-1` to `1`.
+ */
+export interface PulseSwellWave {
+	/**
+	 * The cosine terms for `createPeriodicWave`, to be used without normalization.
+	 */
+	real: Float32Array<ArrayBuffer>;
+	/**
+	 * The sine terms, all zero because a swell is symmetric around its peak.
+	 */
+	imag: Float32Array<ArrayBuffer>;
+	/**
+	 * The average of the swell, between `0` and `1`.
+	 */
+	mean: number;
+	/**
+	 * The average of the swell's square.
+	 */
+	power: number;
+}
+
+/**
+ * Creates the wave of the swell at `sharpness`.
+ * Playing it with an oscillator instead of a rendered loop keeps the rate exact
+ * and lets it glide when the rate changes.
+ */
+export const create_pulse_swell_wave = (sharpness: PulseSharpness): PulseSwellWave => {
+	if (sharpness === 0) {
+		// exactly a sine swell, with none of the rounding of measuring it
+		return {
+			real: new Float32Array([0, 1]),
+			imag: new Float32Array(2),
+			mean: 0.5,
+			power: 0.375
+		};
+	}
+	const exponent = to_pulse_swell_exponent(sharpness);
+	const real = new Float32Array(PULSE_SWELL_HARMONICS + 1);
+	let sum = 0;
+	let sum_of_squares = 0;
+	for (let i = 0; i < PULSE_SWELL_RESOLUTION; i++) {
+		const phase = (2 * Math.PI * i) / PULSE_SWELL_RESOLUTION;
+		const v = to_pulse_swell_value(phase, exponent);
+		sum += v;
+		sum_of_squares += v * v;
+		for (let k = 1; k <= PULSE_SWELL_HARMONICS; k++) {
+			// doubled once as a harmonic's share of the swell and again for the doubled swing
+			real[k]! += (4 * v * Math.cos(k * phase)) / PULSE_SWELL_RESOLUTION;
+		}
+	}
+	return {
+		real,
+		imag: new Float32Array(real.length),
+		mean: sum / PULSE_SWELL_RESOLUTION,
+		power: sum_of_squares / PULSE_SWELL_RESOLUTION
+	};
+};
+
+/**
+ * The average power of a carrier whose loudness follows a swell, relative to the carrier's own,
+ * for an envelope that rests at `1 - depth` and the swell lifts by `depth`.
+ */
+const to_swell_power = (wave: PulseSwellWave, depth: PulseDepth): number => {
+	const rest = 1 - depth;
+	return rest * rest + 2 * rest * depth * wave.mean + depth * depth * wave.power;
+};
+
+const SINE_SWELL_WAVE = create_pulse_swell_wave(0);
+
+/**
+ * The level that gives a swell the loudness of a sine swell, capped at `PULSE_WIDTH_LEVEL_MAX`,
+ * so the sharpness changes the character of the sound and not its volume,
+ * like `to_pulse_gate_level` does for the width of a `gated_tone`.
+ * @param wave - the swell, see `create_pulse_swell_wave`
+ * @param depth - the depth of the swell, which both shapes share
+ */
+export const to_pulse_swell_level = (wave: PulseSwellWave, depth: PulseDepth): number => {
+	const power = to_swell_power(wave, depth);
+	if (power <= 0) return 1;
+	return Math.min(PULSE_WIDTH_LEVEL_MAX, Math.sqrt(to_swell_power(SINE_SWELL_WAVE, depth) / power));
+};
 
 /**
  * The shape of the tone's wave for the pitched sounds, see `pulse_sound_is_pitched`.
@@ -555,6 +703,10 @@ export interface PulseVoice {
 	 */
 	set_depth: (depth: PulseDepth) => void;
 	/**
+	 * Ignored by the sounds that don't swell, see `pulse_sound_has_sharpness`.
+	 */
+	set_sharpness: (sharpness: PulseSharpness) => void;
+	/**
 	 * Ignored by the sounds that have no pitch, see `pulse_sound_is_pitched`.
 	 */
 	set_waveform: (waveform: PulseWaveform) => void;
@@ -586,6 +738,10 @@ export interface PulseVoiceOptions {
 	 */
 	depth?: PulseDepth;
 	/**
+	 * Used by only the sounds that swell, see `pulse_sound_has_sharpness`.
+	 */
+	sharpness?: PulseSharpness;
+	/**
 	 * Used by only the sounds that have a pitch, see `pulse_sound_is_pitched`.
 	 */
 	waveform?: PulseWaveform;
@@ -609,6 +765,7 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 		pitch = DEFAULT_PULSE_PITCH,
 		duty = DEFAULT_PULSE_DUTY,
 		depth = DEFAULT_PULSE_DEPTH,
+		sharpness = DEFAULT_PULSE_SHARPNESS,
 		waveform = DEFAULT_PULSE_WAVEFORM,
 		volume = DEFAULT_VOLUME,
 		random = Math.random
@@ -625,7 +782,13 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 				width: options.width ?? DEFAULT_PULSE_WIDTHS[sound],
 				waveform
 			})
-		: start_modulated_source(ac, output, sound, { rate, pitch, duty, depth, waveform }, random);
+		: start_modulated_source(
+				ac,
+				output,
+				sound,
+				{ rate, pitch, duty, depth, sharpness, waveform },
+				random
+			);
 
 	let stopped = false;
 	return {
@@ -643,6 +806,9 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 		},
 		set_depth: (depth) => {
 			if (!stopped) source.set_depth(depth);
+		},
+		set_sharpness: (sharpness) => {
+			if (!stopped) source.set_sharpness(sharpness);
 		},
 		set_waveform: (waveform) => {
 			if (!stopped) source.set_waveform(waveform);
@@ -668,7 +834,13 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 
 type PulseSource = Pick<
 	PulseVoice,
-	'set_rate' | 'set_pitch' | 'set_width' | 'set_duty' | 'set_depth' | 'set_waveform'
+	| 'set_rate'
+	| 'set_pitch'
+	| 'set_width'
+	| 'set_duty'
+	| 'set_depth'
+	| 'set_sharpness'
+	| 'set_waveform'
 > & {
 	/**
 	 * @param time - when to stop on the audio clock, in seconds
@@ -895,6 +1067,7 @@ const start_train_source = (
 		set_width: (width) => update({ width }),
 		set_duty: noop,
 		set_depth: noop,
+		set_sharpness: noop,
 		set_waveform: (waveform) => update({ waveform }, pitched),
 		stop: loop.stop
 	};
@@ -908,6 +1081,7 @@ interface PulseModulatedParams {
 	pitch: PulsePitch;
 	duty: PulseDuty;
 	depth: PulseDepth;
+	sharpness: PulseSharpness;
 	waveform: PulseWaveform;
 }
 
@@ -929,13 +1103,21 @@ const start_modulated_source = (
 	const modulator =
 		sound === 'gated_tone'
 			? start_gate_modulator(ac, envelope.gain, params.rate, params.duty, params.depth, level)
-			: start_swell_modulator(ac, envelope.gain, params.rate, params.depth, level);
+			: start_swell_modulator(
+					ac,
+					envelope.gain,
+					params.rate,
+					params.depth,
+					params.sharpness,
+					level
+				);
 	return {
 		set_rate: modulator.set_rate,
 		set_pitch: carrier.set_pitch,
 		set_width: noop,
 		set_duty: modulator.set_duty,
 		set_depth: modulator.set_depth,
+		set_sharpness: modulator.set_sharpness,
 		set_waveform: carrier.set_waveform,
 		stop: (time) => {
 			carrier.stop(time);
@@ -946,7 +1128,10 @@ const start_modulated_source = (
 
 type PulseCarrier = Pick<PulseSource, 'set_pitch' | 'set_waveform' | 'stop'>;
 
-type PulseModulator = Pick<PulseSource, 'set_rate' | 'set_duty' | 'set_depth' | 'stop'>;
+type PulseModulator = Pick<
+	PulseSource,
+	'set_rate' | 'set_duty' | 'set_depth' | 'set_sharpness' | 'stop'
+>;
 
 const start_tone_carrier = (
 	ac: AudioContext,
@@ -1005,8 +1190,10 @@ const start_noise_carrier = (
 /**
  * Sets the gain the modulation rests at and the gain of the modulation's `swing`,
  * so the loudness moves between `level` and `level * (1 - depth)`.
- * @param swings_both_ways - whether the modulation swings both ways from where it rests,
- * like an oscillator, rather than only up from it, like the gate
+ * @param span - how far the modulation swings from its lowest to its highest,
+ * `1` for the gate and `2` for an oscillator
+ * @param peak - how far above where it rests the modulation's highest is,
+ * `1` for the gate, which only lifts, and for a sine, which swings evenly both ways
  * @param smooth - whether to glide to the new gains, for a change while playing
  */
 const set_modulation_depth = (
@@ -1015,12 +1202,12 @@ const set_modulation_depth = (
 	swing: AudioParam,
 	depth: PulseDepth,
 	level: number,
-	swings_both_ways: boolean,
+	span: number,
+	peak: number,
 	smooth: boolean
 ): void => {
-	const range = level * depth;
-	const swing_value = swings_both_ways ? range / 2 : range;
-	const rest_value = level - swing_value;
+	const swing_value = (level * depth) / span;
+	const rest_value = level - swing_value * peak;
 	if (smooth) {
 		rest.setTargetAtTime(rest_value, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
 		swing.setTargetAtTime(swing_value, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
@@ -1031,20 +1218,34 @@ const set_modulation_depth = (
 };
 
 /**
- * Swells `gain` smoothly down from `level` by `depth` and back once per pulse.
+ * Swells `gain` smoothly down from `level` by `depth` and back once per pulse,
+ * in the shape of the swell at `sharpness`, leveled by `to_pulse_swell_level`.
  */
 const start_swell_modulator = (
 	ac: AudioContext,
 	gain: AudioParam,
 	rate: PulseRate,
-	depth: PulseDepth,
+	initial_depth: PulseDepth,
+	initial_sharpness: PulseSharpness,
 	level: number
 ): PulseModulator => {
+	let depth = initial_depth;
+	let wave = create_pulse_swell_wave(initial_sharpness);
 	// the oscillator swings the gain both ways from where it rests through `swing`,
 	// so at full depth it reaches silence without inverting
 	const swing = ac.createGain();
-	set_modulation_depth(ac, gain, swing.gain, depth, level, true, false);
 	const oscillator = ac.createOscillator();
+	const set_wave = (): void => {
+		oscillator.setPeriodicWave(
+			ac.createPeriodicWave(wave.real, wave.imag, { disableNormalization: true })
+		);
+	};
+	const update_level = (smooth: boolean): void => {
+		const leveled = level * to_pulse_swell_level(wave, depth);
+		set_modulation_depth(ac, gain, swing.gain, depth, leveled, 2, 2 * (1 - wave.mean), smooth);
+	};
+	set_wave();
+	update_level(false);
 	oscillator.frequency.setValueAtTime(rate, ac.currentTime);
 	oscillator.connect(swing);
 	swing.connect(gain);
@@ -1054,17 +1255,19 @@ const start_swell_modulator = (
 			oscillator.frequency.setTargetAtTime(rate, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
 		},
 		set_duty: noop,
-		set_depth: (depth) => {
-			set_modulation_depth(ac, gain, swing.gain, depth, level, true, true);
+		set_depth: (value) => {
+			depth = value;
+			update_level(true);
+		},
+		set_sharpness: (sharpness) => {
+			wave = create_pulse_swell_wave(sharpness);
+			set_wave();
+			update_level(true);
 		},
 		stop: (time) => oscillator.stop(time)
 	};
 };
 
-/**
- * Switches `gain` up to `level` for the `duty` share of each pulse,
- * and down by `depth` for the rest.
- */
 /**
  * The average power of a gated carrier, relative to the carrier's own,
  * for an envelope that rests at `1 - depth` and the gate lifts by `depth`.
@@ -1111,6 +1314,10 @@ export const to_pulse_gate_level = (
 	return Math.min(PULSE_WIDTH_LEVEL_MAX, Math.sqrt(reference / power));
 };
 
+/**
+ * Switches `gain` up to `level` for the `duty` share of each pulse,
+ * and down by `depth` for the rest.
+ */
 const start_gate_modulator = (
 	ac: AudioContext,
 	gain: AudioParam,
@@ -1126,7 +1333,7 @@ const start_gate_modulator = (
 	const swing = ac.createGain();
 	const update_level = (smooth: boolean): void => {
 		const leveled = level * to_pulse_gate_level(ac.sampleRate, rate, duty, depth);
-		set_modulation_depth(ac, gain, swing.gain, depth, leveled, false, smooth);
+		set_modulation_depth(ac, gain, swing.gain, depth, leveled, 1, 1, smooth);
 	};
 	update_level(false);
 	swing.connect(gain);
@@ -1152,6 +1359,7 @@ const start_gate_modulator = (
 			depth = value;
 			update_level(true);
 		},
+		set_sharpness: noop,
 		stop: loop.stop
 	};
 };

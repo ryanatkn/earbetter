@@ -223,6 +223,25 @@ test('saves the duty, depth, and waveform', () => {
 	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, duty: 0.25, depth: 0.5, waveform: 'square' });
 });
 
+test('saves the sharpness and ignores an invalid one', () => {
+	const pulse = create_pulse();
+	pulse.sharpness = 2;
+	assert.strictEqual(read_stored(), null);
+	pulse.sharpness = 0.25;
+	assert.deepEqual(read_stored(), { ...DEFAULT_DATA, sharpness: 0.25 });
+});
+
+test('changing the sharpness while playing adjusts the sound without restarting', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.sound = 'tone';
+	pulse.start();
+	pulse.sharpness = 1;
+	assert.ok(pulse.playing);
+	assert.strictEqual(audio.oscillators.length, 2);
+	assert.strictEqual(audio.oscillators[1]!.setPeriodicWave.mock.calls.length, 2);
+});
+
 test('starts with the width of the current sound', () => {
 	const audio = create_fake_pulse_audio(48000);
 	const pulse = create_pulse(audio);

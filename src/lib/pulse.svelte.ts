@@ -7,6 +7,7 @@ import {
 	DEFAULT_PULSE_DUTY,
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_RATE,
+	DEFAULT_PULSE_SHARPNESS,
 	DEFAULT_PULSE_SOUND,
 	DEFAULT_PULSE_WAVEFORM,
 	DEFAULT_PULSE_WIDTHS,
@@ -16,6 +17,7 @@ import {
 	PulseDuty,
 	PulsePitch,
 	PulseRate,
+	PulseSharpness,
 	PulseSound,
 	PulseWaveform,
 	PulseWidth,
@@ -36,6 +38,7 @@ export const PulseData = s.strip_object({
 	pip_width: s.with_default(PulseWidth, DEFAULT_PULSE_WIDTHS.pip),
 	duty: s.with_default(PulseDuty, DEFAULT_PULSE_DUTY),
 	depth: s.with_default(PulseDepth, DEFAULT_PULSE_DEPTH),
+	sharpness: s.with_default(PulseSharpness, DEFAULT_PULSE_SHARPNESS),
 	waveform: s.with_default(PulseWaveform, DEFAULT_PULSE_WAVEFORM)
 });
 export type PulseData = s.Infer<typeof PulseData>;
@@ -154,6 +157,17 @@ export class Pulse {
 		if (parsed !== null) this.#voice?.set_depth(parsed);
 	}
 
+	get sharpness(): PulseSharpness {
+		return this.data.sharpness;
+	}
+	/**
+	 * Ignores values that aren't a valid `PulseSharpness`, like the setter of `rate`.
+	 */
+	set sharpness(value: PulseSharpness) {
+		const parsed = this.#assign('sharpness', PulseSharpness, value);
+		if (parsed !== null) this.#voice?.set_sharpness(parsed);
+	}
+
 	get waveform(): PulseWaveform {
 		return this.data.waveform;
 	}
@@ -224,6 +238,7 @@ export class Pulse {
 			width: this.width ?? undefined,
 			duty: this.duty,
 			depth: this.depth,
+			sharpness: this.sharpness,
 			waveform: this.waveform,
 			volume: this.#volume
 		});

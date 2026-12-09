@@ -22,6 +22,16 @@ export interface FakeSource extends FakeNode {
 export interface FakeOscillator extends FakeSource {
 	type: OscillatorType;
 	frequency: FakeParam;
+	/**
+	 * Records the cosine terms of each wave it's given.
+	 */
+	setPeriodicWave: Mock<(wave: FakePeriodicWave) => void>;
+}
+
+export interface FakePeriodicWave {
+	real: Float32Array;
+	imag: Float32Array;
+	constraints: PeriodicWaveConstraints | undefined;
 }
 
 export interface FakeBuffer {
@@ -74,10 +84,20 @@ export const create_fake_pulse_audio = (sample_rate = 48000): FakePulseAudio => 
 			return node;
 		},
 		createOscillator: () => {
-			const node: FakeOscillator = { ...create_source(), type: 'sine', frequency: create_param() };
+			const node: FakeOscillator = {
+				...create_source(),
+				type: 'sine',
+				frequency: create_param(),
+				setPeriodicWave: vi.fn()
+			};
 			oscillators.push(node);
 			return node;
 		},
+		createPeriodicWave: (
+			real: Float32Array,
+			imag: Float32Array,
+			constraints?: PeriodicWaveConstraints
+		): FakePeriodicWave => ({ real, imag, constraints }),
 		createBuffer: (_channels: number, length: number, sampleRate: number) => {
 			const buffer: FakeBuffer = {
 				length,
