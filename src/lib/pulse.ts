@@ -111,12 +111,6 @@ export const PulseWidth = s.flavor(
 export type PulseWidth = s.Infer<typeof PulseWidth>;
 
 /**
- * Below this a pip holds too little of its tone to be heard,
- * because it starts at the wave's zero crossing.
- */
-export const PULSE_PIP_WIDTH_MIN = 0.1;
-
-/**
  * Above this a soft click is so smooth that nearly all its energy is below a few hundred Hz,
  * which small speakers barely play, even turned up to the loudness of its default width.
  */
@@ -151,7 +145,7 @@ export const to_pulse_width_range = (sound: PulseTrainSound, rate: PulseRate): P
 				? Math.min(PULSE_SOFT_CLICK_WIDTH_MAX, period)
 				: period;
 	return {
-		min: sound === 'pip' ? PULSE_PIP_WIDTH_MIN : PULSE_WIDTH_MIN,
+		min: PULSE_WIDTH_MIN,
 		max: Math.min(PULSE_WIDTH_MAX, max),
 		mirrored: sound === 'click'
 	};
@@ -411,7 +405,9 @@ const to_waveform_value = (waveform: PulseWaveform, phase: number, harmonics: nu
 
 /**
  * Creates the shape of one `pip`, a burst of a tone that eases in and out.
- * Every pip starts at the same point of the wave, so the pips of a train are identical.
+ * Every pip centers on a crest of the wave, so the pips of a train are identical,
+ * and a pip narrower than a cycle is a bump like a `soft_click`
+ * instead of a faint sliver of the wave near its zero crossing.
  * Waveforms are scaled by `PULSE_WAVEFORM_LEVELS` and then down to peak at full scale or less,
  * so a pip never clips but the waveforms with sharp peaks are a little quieter than a sine.
  * @param sample_rate
@@ -429,8 +425,10 @@ export const create_pulse_pip_shape = (
 	const harmonics = Math.max(1, Math.floor(sample_rate / 2 / frequency));
 	const level = PULSE_WAVEFORM_LEVELS[waveform];
 	let peak = 0;
+	// the middle of the window, where the wave is at its crest, a quarter cycle into a sine
+	const middle = (shape.length - 1) / 2;
 	for (let i = 0; i < shape.length; i++) {
-		const phase = (2 * Math.PI * frequency * i) / sample_rate;
+		const phase = (2 * Math.PI * frequency * (i - middle)) / sample_rate + Math.PI / 2;
 		const v = to_hann(i, shape.length) * level * to_waveform_value(waveform, phase, harmonics);
 		shape[i] = v;
 		peak = Math.max(peak, Math.abs(v));

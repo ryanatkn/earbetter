@@ -29,7 +29,6 @@ import {
 	from_pulse_width_position,
 	PULSE_DUTY_MAX,
 	PULSE_DUTY_MIN,
-	PULSE_PIP_WIDTH_MIN,
 	PULSE_SOFT_CLICK_WIDTH_MAX,
 	PULSE_WIDTH_MAX,
 	PULSE_WIDTH_MIN,
@@ -171,7 +170,7 @@ describe('to_pulse_width_range', () => {
 
 	test('a pip ends at a period', () => {
 		assert.deepEqual(to_pulse_width_range('pip', 40), {
-			min: PULSE_PIP_WIDTH_MIN,
+			min: PULSE_WIDTH_MIN,
 			max: 25,
 			mirrored: false
 		});
@@ -238,7 +237,7 @@ test('to_pulse_shape_duration converts to seconds and moves into the range that 
 		to_pulse_shape_duration('soft_click', 100, 40),
 		PULSE_SOFT_CLICK_WIDTH_MAX / 1000
 	);
-	assert.strictEqual(to_pulse_shape_duration('pip', 0.05, 40), PULSE_PIP_WIDTH_MIN / 1000);
+	assert.strictEqual(to_pulse_shape_duration('pip', 0.01, 40), PULSE_WIDTH_MIN / 1000);
 });
 
 describe('create_pulse_click_shape', () => {
@@ -292,7 +291,7 @@ describe('create_pulse_pip_shape', () => {
 	test('is a burst of the frequency that eases in and out', () => {
 		const shape = create_pulse_pip_shape(48000, 1000, 0.005);
 		assert.strictEqual(shape.length, 240);
-		assert.strictEqual(shape[0], 0);
+		assert.ok(Math.abs(shape[0]!) < 0.01);
 		assert.ok(Math.abs(shape.at(-1)!) < 0.01);
 		assert.ok(to_peak(shape) > 0.9 && to_peak(shape) <= 1);
 		// five cycles fit, each crossing upward through zero once
@@ -301,6 +300,19 @@ describe('create_pulse_pip_shape', () => {
 			if (shape[i - 1]! <= 0 && shape[i]! > 0) upward_crossings++;
 		}
 		assert.strictEqual(upward_crossings, 5);
+	});
+
+	test('peaks at full scale in its middle, on a crest of the wave', () => {
+		const shape = create_pulse_pip_shape(48000, 1000, 0.005);
+		assert_close(Math.max(shape[119]!, shape[120]!), 1, 0.01);
+	});
+
+	test('is a full bump like a soft click when narrower than a cycle', () => {
+		// a tenth of a cycle of A2
+		const pip = create_pulse_pip_shape(48000, 110, 0.0009);
+		const soft_click = create_pulse_soft_click_shape(48000, 0.0009);
+		assert.ok(to_peak(pip) > 0.95);
+		for (let i = 0; i < pip.length; i++) assert_close(pip[i]!, soft_click[i]!, 0.05);
 	});
 
 	test('swings both ways evenly, so it has almost no offset', () => {
