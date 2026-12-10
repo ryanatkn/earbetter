@@ -15,7 +15,9 @@ mirroring `src/lib/`.
 - `src/lib/earbetter/` — the ear trainer: `App` (`app.svelte.ts`, shared
   through `app_context`), levels, realms, and projects
 - `src/lib/` — shared audio, MIDI, music theory, and the piano and pulse tools
-- `docs/pulse-research.md` — the studies behind the pulse page's defaults
+- `docs/pulse-research.md` — the studies behind the pulse page's defaults:
+  an overview linking the detail in `pulse-research-sound.md` and
+  `pulse-research-light.md`
 
 Settings persist to `localStorage` through `src/lib/storage.ts`, each parsed
 by a fuz_schema schema that strips unknown keys, so old saved data still
