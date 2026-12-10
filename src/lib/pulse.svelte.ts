@@ -21,10 +21,9 @@ import {
 	PulseSound,
 	PulseWaveform,
 	PulseWidth,
-	start_pulse,
-	type PulseVoice,
 	type PulseWidthRange
 } from './pulse.ts';
+import { start_pulse, type PulseVoice } from './pulse_audio.ts';
 import { load_from_storage, set_in_storage } from './storage.ts';
 
 // strips unknown keys because it's persisted across versions

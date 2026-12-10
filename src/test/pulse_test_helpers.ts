@@ -1,4 +1,7 @@
-import { vi, type Mock } from 'vitest';
+import { assert, vi, type Mock } from 'vitest';
+
+import { DEFAULT_PULSE_PITCH, DEFAULT_PULSE_WIDTHS, type PulseTrainSound } from '#lib/pulse.ts';
+import { create_pulse_train_loop, type PulseTrainParams } from '#lib/pulse_render.ts';
 
 export interface FakeParam {
 	value: number;
@@ -132,4 +135,20 @@ export const create_fake_pulse_audio = (sample_rate = 48000): FakePulseAudio => 
 		oscillators,
 		buffer_sources
 	};
+};
+
+export const train_loop = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	params: Partial<PulseTrainParams> & Pick<PulseTrainParams, 'rate'>
+): Float32Array =>
+	create_pulse_train_loop(sound, sample_rate, {
+		pitch: DEFAULT_PULSE_PITCH,
+		width: DEFAULT_PULSE_WIDTHS[sound],
+		waveform: 'sine',
+		...params
+	});
+
+export const assert_close = (actual: number, expected: number, tolerance = 1e-6): void => {
+	assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${actual} to be near ${expected}`);
 };

@@ -5,11 +5,11 @@
 
 	import { audio_context_context, create_audio_context } from '#lib/audio_context.ts';
 	import {
-		PULSE_STOP_DURATION,
 		pulse_sound_has_depth,
 		pulse_sound_has_sharpness,
 		pulse_sound_is_pitched
 	} from '#lib/pulse.ts';
+	import { PULSE_STOP_DURATION } from '#lib/pulse_audio.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
 	import PulseAudioReadout from '#lib/PulseAudioReadout.svelte';
 	import PulseDepthControl from '#lib/PulseDepthControl.svelte';

@@ -6,12 +6,14 @@ import {
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_RATE,
 	DEFAULT_PULSE_SOUND,
-	DEFAULT_PULSE_WIDTHS,
+	DEFAULT_PULSE_WIDTHS
+} from '#lib/pulse.ts';
+import {
 	create_pulse_gate_shape,
 	create_pulse_train_loop,
 	create_pulse_train_samples,
 	to_pulse_gate_level
-} from '#lib/pulse.ts';
+} from '#lib/pulse_render.ts';
 import { Pulse, PulseData } from '#lib/pulse.svelte.ts';
 import { create_memory_storage } from './test_helpers.ts';
 import { create_fake_pulse_audio, type FakePulseAudio } from './pulse_test_helpers.ts';

@@ -35,11 +35,15 @@ loads.
   It suspends the shared context while in use and closes its own on leaving.
   `PulseAudioReadout` shows its latency and, where the browser reports them,
   skips.
-- **Pulse modules**: `src/lib/pulse.ts` builds the audio graph,
-  `src/lib/pulse.svelte.ts` holds the persisted settings (`Pulse`), and the
-  `Pulse*Control.svelte` components set them. Everything is scheduled on the
-  audio clock, with no timers. Train sounds loop a rendered buffer, and a
-  setting change renders a new loop and crossfades to it in phase.
+- **Pulse modules**, each depending only on the ones before it:
+  `src/lib/pulse.ts` defines the settings (schemas, defaults, sound
+  predicates), `src/lib/pulse_render.ts` renders samples and measures
+  loudness without an `AudioContext`, `src/lib/pulse_audio.ts` builds the
+  audio graph (`start_pulse`), `src/lib/pulse.svelte.ts` holds the persisted
+  settings (`Pulse`), and the `Pulse*Control.svelte` components set them.
+  Everything is scheduled on the audio clock, with no timers. Train sounds
+  loop a rendered buffer, and a setting change renders a new loop and
+  crossfades to it in phase.
 - **Testing audio**: `src/test/pulse_test_helpers.ts` fakes the slice of
   `AudioContext` the pulse uses and records every node, so tests assert the
   graph and its scheduling without a browser.
