@@ -1,0 +1,1 @@
+import{$ as e,It as t,Lt as n,tt as r,yt as i}from"./C6YMxvLG.js";import{a,i as o}from"./Dy19CRXf.js";var s=r(`<header class="svelte-vny38x"><div class="box panel p_md pt_xl2 svelte-vny38x"><!> <h1 class="my_md">earbetter</h1></div></header>`);function c(r){var c=s(),l=i(c),u=i(l);a(u,{get data(){return o},size:`var(--icon_size_xl3)`}),t(2),n(l),n(c),e(r,c)}export{c as t};
