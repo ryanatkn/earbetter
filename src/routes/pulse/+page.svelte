@@ -7,16 +7,18 @@
 	import {
 		pulse_sound_has_depth,
 		pulse_sound_has_sharpness,
-		pulse_sound_is_pitched
+		pulse_sound_is_pitched,
+		pulse_sounds,
+		pulse_waveforms,
+		to_pulse_option_label
 	} from '#lib/pulse.ts';
 	import { PULSE_STOP_DURATION } from '#lib/pulse_audio.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
+	import ChoiceControl from '#lib/ChoiceControl.svelte';
 	import PercentControl from '#lib/PercentControl.svelte';
 	import PulseAudioReadout from '#lib/PulseAudioReadout.svelte';
 	import PulsePitchControl from '#lib/PulsePitchControl.svelte';
 	import PulseRateControl from '#lib/PulseRateControl.svelte';
-	import PulseSoundControl from '#lib/PulseSoundControl.svelte';
-	import PulseWaveformControl from '#lib/PulseWaveformControl.svelte';
 	import PulseWidthControl from '#lib/PulseWidthControl.svelte';
 	import VolumeControl from '#lib/VolumeControl.svelte';
 	import Header from '#routes/Header.svelte';
@@ -92,7 +94,12 @@
 		<fieldset>
 			<PulseRateControl bind:rate={pulse.rate} />
 			<VolumeControl bind:volume={app.volume} />
-			<PulseSoundControl bind:sound={pulse.sound} />
+			<ChoiceControl
+				bind:value={pulse.sound}
+				options={pulse_sounds}
+				label="sound"
+				to_option_label={to_pulse_option_label}
+			/>
 			<PulseWidthControl
 				sound={pulse.sound}
 				bind:width={pulse.width}
@@ -111,8 +118,12 @@
 				title="how narrow each swell of loudness is"
 				disabled={!pulse_sound_has_sharpness(pulse.sound)}
 			/>
-			<PulseWaveformControl
-				bind:waveform={pulse.waveform}
+			<ChoiceControl
+				bind:value={pulse.waveform}
+				options={pulse_waveforms}
+				label="waveform"
+				to_option_label={to_pulse_option_label}
+				columns={2}
 				disabled={!pulse_sound_is_pitched(pulse.sound)}
 			/>
 			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pulse_sound_is_pitched(pulse.sound)} />

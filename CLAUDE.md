@@ -43,7 +43,7 @@ loads.
   loudness without an `AudioContext`, `src/lib/pulse_audio.ts` builds the
   audio graph (`start_pulse`), `src/lib/pulse.svelte.ts` holds the persisted
   settings (`Pulse`), and the `Pulse*Control.svelte` components and the shared
-  `PercentControl` set them.
+  `PercentControl` and `ChoiceControl` set them.
   Everything is scheduled on the audio clock, with no timers. Train sounds
   loop a rendered buffer, and a setting change renders a new loop and
   crossfades to it in phase.

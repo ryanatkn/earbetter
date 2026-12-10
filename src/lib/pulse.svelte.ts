@@ -101,11 +101,10 @@ export class Pulse {
 	}
 	set sound(sound: PulseSound) {
 		if (sound === this.data.sound) return;
-		this.data = { ...this.data, sound };
-		if (this.playing) {
-			this.stop();
-			this.start();
-		}
+		// each sound builds its own audio graph, so the change can't be pushed to the voice
+		this.#replay(() => {
+			this.data = { ...this.data, sound };
+		});
 	}
 
 	get pitch(): PulsePitch {

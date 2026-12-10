@@ -292,7 +292,7 @@ export type PulseWaveform = s.Infer<typeof PulseWaveform>;
 export const DEFAULT_PULSE_WAVEFORM: PulseWaveform = 'sine';
 
 /**
- * The text a select shows for a `PulseSound` or `PulseWaveform`.
+ * The text a button shows for a `PulseSound` or `PulseWaveform`.
  */
 export const to_pulse_option_label = (value: PulseSound | PulseWaveform): string =>
 	value.replaceAll('_', ' ');
