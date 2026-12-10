@@ -78,11 +78,16 @@
 <main>
 	<BackButton onclick={() => goto(resolve('/'))} />
 	<Header />
-	<section class="my_xl3">
+	<section class="mt_xl3 mb_md">
 		<button type="button" class="big" onclick={pulse.toggle}>
-			{pulse.playing ? 'stop' : 'play'}
+			{pulse.playing ? 'stop pulse' : 'play pulse'}
 		</button>
 	</section>
+	<p class="mb_xl3">
+		<a href="https://github.com/ryanatkn/earbetter/blob/main/docs/pulse-research.md">
+			the research behind the pulse
+		</a>
+	</p>
 	<form class="width_atmost_sm panel p_md">
 		<fieldset>
 			<PulseRateControl bind:rate={pulse.rate} />

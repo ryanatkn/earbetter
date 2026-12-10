@@ -63,9 +63,9 @@ button.big {
 
 /* the narrow number inputs beside a slider, and readouts in their place */
 .small_input {
-	width: 75px;
-	min-width: 75px;
-	max-width: 75px;
+	width: 85px;
+	min-width: 85px;
+	max-width: 85px;
 }
 
 code {
