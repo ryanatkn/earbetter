@@ -392,3 +392,45 @@ test('restore while playing keeps playing with the restored settings', () => {
 	assert.strictEqual(audio.buffer_sources[0]!.stop.mock.calls.length, 1);
 	assert.ok(audio.oscillators.length > 0); // restarted as the tone
 });
+
+const read_stored_restore = (): any => {
+	const value = localStorage.getItem(`${TEST_STORAGE_KEY}_restore`);
+	return value === null ? null : JSON.parse(value);
+};
+
+test('the restore survives a reload until a setting changes', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	const before = pulse.toJSON();
+	pulse.reset();
+	assert.deepEqual(read_stored_restore(), before);
+	const reloaded = create_pulse();
+	assert.ok(reloaded.restorable);
+	reloaded.depth = 0.5;
+	assert.strictEqual(read_stored_restore(), null);
+	assert.ok(!create_pulse().restorable);
+});
+
+test('restoring clears the stored restore', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.reset();
+	create_pulse().restore();
+	assert.strictEqual(read_stored_restore(), null);
+	assert.strictEqual(create_pulse().rate, 10);
+});
+
+test('a second reset keeps what the first could restore', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.reset();
+	pulse.reset();
+	pulse.restore();
+	assert.strictEqual(pulse.rate, 10);
+});
+
+test('a malformed stored restore is dropped', () => {
+	localStorage.setItem(`${TEST_STORAGE_KEY}_restore`, '"not settings"');
+	assert.ok(!create_pulse().restorable);
+	assert.strictEqual(read_stored_restore(), null);
+});

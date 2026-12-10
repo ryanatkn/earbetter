@@ -44,7 +44,8 @@ export type PulseData = s.Infer<typeof PulseData>;
 
 export interface PulseOptions {
 	/**
-	 * The `localStorage` key for the `PulseData`.
+	 * The `localStorage` key for the `PulseData`,
+	 * and with `_restore` appended, for the settings `restore` brings back.
 	 */
 	storage_key?: string;
 }
@@ -57,6 +58,7 @@ export interface PulseOptions {
  */
 export class Pulse {
 	readonly storage_key: string;
+	readonly restore_storage_key: string;
 	readonly get_audio_context: GetAudioContext;
 
 	#data: PulseData = $state.raw()!;
@@ -65,17 +67,21 @@ export class Pulse {
 	}
 	set data(value: PulseData) {
 		this.#data = value;
-		this.#restorable = null;
+		if (this.#restorable) this.#set_restorable(null);
 		set_in_storage(this.storage_key, value);
 	}
 
 	/**
-	 * The settings from before the last `reset`, until a setting changes.
-	 * Not persisted, so a reload forgets them.
+	 * The settings from before the last `reset`, until a setting changes,
+	 * persisted at `restore_storage_key`.
 	 */
 	#restorable: PulseData | null = $state.raw(null);
 	get restorable(): boolean {
 		return this.#restorable !== null;
+	}
+	#set_restorable(value: PulseData | null): void {
+		this.#restorable = value;
+		set_in_storage(this.restore_storage_key, value ?? undefined);
 	}
 
 	get rate(): PulseRate {
@@ -225,11 +231,15 @@ export class Pulse {
 	constructor(get_audio_context: GetAudioContext, options?: PulseOptions) {
 		this.get_audio_context = get_audio_context;
 		this.storage_key = options?.storage_key ?? 'pulse';
+		this.restore_storage_key = `${this.storage_key}_restore`;
 		// loading assigns the private field, so it doesn't write back what it just read
 		this.#data = load_from_storage(
 			this.storage_key,
 			() => s.parse_or_throw(PulseData, {}),
 			(v) => s.parse_or_throw(PulseData, v)
+		);
+		this.#restorable = load_from_storage<PulseData | null>(this.restore_storage_key, null, (v) =>
+			s.parse_or_throw(PulseData, v)
 		);
 	}
 
@@ -270,12 +280,13 @@ export class Pulse {
 	 * A playing pulse keeps playing with the defaults.
 	 */
 	reset = (): void => {
-		const restorable = this.#data;
+		// a second reset with nothing changed keeps what the first could restore
+		const restorable = this.#restorable ?? this.#data;
 		this.#replay(() => {
 			this.#data = s.parse_or_throw(PulseData, {});
 			set_in_storage(this.storage_key, undefined);
 		});
-		this.#restorable = restorable;
+		this.#set_restorable(restorable);
 	};
 
 	/**
