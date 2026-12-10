@@ -10,7 +10,7 @@ import {
 } from '#lib/pulse.ts';
 import {
 	create_pulse_gate_shape,
-	create_pulse_train_loop,
+	create_pulse_balanced_train_loop,
 	create_pulse_train_samples,
 	to_pulse_gate_level
 } from '#lib/pulse_render.ts';
@@ -251,7 +251,7 @@ test('starts with the width of the current sound', () => {
 	pulse.start();
 	assert.deepEqual(
 		audio.buffer_sources[0]!.buffer!.samples,
-		create_pulse_train_loop('click', 48000, {
+		create_pulse_balanced_train_loop('click', 48000, {
 			rate: DEFAULT_PULSE_RATE,
 			pitch: DEFAULT_PULSE_PITCH,
 			width: 2,
@@ -433,4 +433,43 @@ test('a malformed stored restore is dropped', () => {
 	localStorage.setItem(`${TEST_STORAGE_KEY}_restore`, '"not settings"');
 	assert.ok(!create_pulse().restorable);
 	assert.strictEqual(read_stored_restore(), null);
+});
+
+test('the melody persists and defaults to none', () => {
+	const pulse = create_pulse();
+	assert.strictEqual(pulse.melody, 'none');
+	pulse.melody = 'wander';
+	assert.strictEqual(read_stored().melody, 'wander');
+	assert.strictEqual(create_pulse().melody, 'wander');
+});
+
+test('the melody ignores values that are not a melody', () => {
+	const pulse = create_pulse();
+	pulse.melody = 'tune' as any;
+	assert.strictEqual(pulse.melody, 'none');
+	assert.strictEqual(read_stored(), null);
+});
+
+test('changing the melody restarts a playing pulse with it', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.sound = 'tone';
+	pulse.start();
+	assert.strictEqual(audio.constant_sources.length, 0);
+	pulse.melody = 'wander';
+	assert.ok(pulse.playing);
+	// the first voice stopped and a second started, wandering its carrier
+	assert.strictEqual(audio.oscillators[0]!.stop.mock.calls.length, 1);
+	assert.strictEqual(audio.constant_sources.length, 1);
+	assert.ok(audio.oscillators[2]!.detune.setTargetAtTime.mock.calls.length > 0);
+});
+
+test('a sound with no pitch plays without the melody', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.melody = 'wander';
+	pulse.start();
+	assert.strictEqual(pulse.sound, 'click');
+	assert.strictEqual(audio.constant_sources.length, 0);
+	assert.strictEqual(audio.buffer_sources.length, 1);
 });

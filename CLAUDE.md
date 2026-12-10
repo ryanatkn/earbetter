@@ -47,6 +47,16 @@ loads.
   Everything is scheduled on the audio clock, with no timers. Train sounds
   loop a rendered buffer, and a setting change renders a new loop and
   crossfades to it in phase.
+- **Loudness balance**: every sound is turned down partway toward the
+  loudness of `tone` at its defaults, by `to_pulse_balance_level` in
+  `pulse_render.ts`, a rough band-sum estimate fit to one study (see
+  `docs/pulse-research-sound.md`). Trains bake it into their loop and
+  modulated sounds pass through a balance gain.
+- **Melody**: the pitched sounds can wander their pitch
+  (`create_pulse_melody_walk`) while the pulses keep their timing. It's
+  scheduled a chunk of notes at a time, each chunk when a silent source ends,
+  so it runs without end and without timers. `tone` and `gated_tone` move the
+  carrier's `detune`, and `pip` plays a loop per note between pulses.
 - **Testing audio**: `src/test/pulse_test_helpers.ts` fakes the slice of
   `AudioContext` the pulse uses and records every node, so tests assert the
   graph and its scheduling without a browser.

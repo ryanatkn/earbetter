@@ -1,6 +1,8 @@
 import * as s from '@fuzdev/fuz_schema/schema.ts';
 import { clamp, round } from '@fuzdev/fuz_util/maths.ts';
 
+import { lookup_scale, type Semitones } from './music.ts';
+
 export const PULSE_RATE_MIN = 1;
 
 export const PULSE_RATE_MAX = 120;
@@ -313,3 +315,97 @@ export const PulsePitch = s.flavor(
 export type PulsePitch = s.Infer<typeof PulsePitch>;
 
 export const DEFAULT_PULSE_PITCH: PulsePitch = 69;
+
+/**
+ * - `none` holds the pitch
+ * - `wander` plays a slow melody that never repeats, see `create_pulse_melody_walk`
+ *
+ * Only the pitch moves. The pulses keep their rate and timing, which is what the rate is for.
+ */
+export const pulse_melodies = ['none', 'wander'] as const;
+
+export const PulseMelody = s.one_of(pulse_melodies);
+
+export type PulseMelody = s.Infer<typeof PulseMelody>;
+
+export const DEFAULT_PULSE_MELODY: PulseMelody = 'none';
+
+/**
+ * Whether `sound` plays `melody`, which takes a melody other than `none`
+ * and a sound made from a tone, see `pulse_sound_is_pitched`.
+ */
+export const pulse_sound_plays_melody = (sound: PulseSound, melody: PulseMelody): boolean =>
+	melody !== 'none' && pulse_sound_is_pitched(sound);
+
+const melody_scale = lookup_scale('major pentatonic');
+
+/**
+ * The notes a melody moves among, in semitones from the `PulsePitch`, from low to high:
+ * the major pentatonic scale an octave each way, whose notes all sound well in any order.
+ */
+export const PULSE_MELODY_INTERVALS: ReadonlyArray<Semitones> = [
+	-12,
+	...melody_scale.notes.map((n) => n - 12),
+	0,
+	...melody_scale.notes,
+	12
+];
+
+/**
+ * How far along `PULSE_MELODY_INTERVALS` a melody moves from one note to the next,
+ * each equally likely, so it mostly steps to a neighbor and sometimes skips one.
+ * None is `0`, so a note never repeats.
+ */
+export const PULSE_MELODY_STEPS: ReadonlyArray<number> = [-2, -1, -1, 1, 1, 2];
+
+/**
+ * About how long each note of a melody lasts, in seconds, see `to_pulse_melody_note_pulses`.
+ */
+export const PULSE_MELODY_NOTE_DURATION = 6;
+
+/**
+ * How many pulses each note of a melody lasts at `rate`, a whole number
+ * so the pitch changes between pulses and never partway through one.
+ */
+export const to_pulse_melody_note_pulses = (rate: PulseRate): number =>
+	Math.round(PULSE_MELODY_NOTE_DURATION * rate);
+
+/**
+ * A melody that wanders along `PULSE_MELODY_INTERVALS` without end.
+ */
+export interface PulseMelodyWalk {
+	/**
+	 * Where the last note is in `PULSE_MELODY_INTERVALS`.
+	 * Setting it moves the walk there, so the next note steps from it.
+	 */
+	index: number;
+	/**
+	 * Steps to the next note.
+	 * @returns the note in semitones from the `PulsePitch`
+	 */
+	next: () => Semitones;
+}
+
+/**
+ * Creates a melody that starts on the `PulsePitch` and wanders from it by `PULSE_MELODY_STEPS`,
+ * never repeating a note. A step past either end of `PULSE_MELODY_INTERVALS`
+ * is taken the other way instead.
+ * @param random
+ */
+export const create_pulse_melody_walk = (random: () => number = Math.random): PulseMelodyWalk => {
+	const last = PULSE_MELODY_INTERVALS.length - 1;
+	let started = false;
+	const walk: PulseMelodyWalk = {
+		index: PULSE_MELODY_INTERVALS.indexOf(0),
+		next: () => {
+			if (started) {
+				const step = PULSE_MELODY_STEPS[Math.floor(random() * PULSE_MELODY_STEPS.length)] ?? 1;
+				const index = walk.index + step;
+				walk.index = clamp(index < 0 || index > last ? walk.index - step : index, 0, last);
+			}
+			started = true;
+			return PULSE_MELODY_INTERVALS[walk.index]!;
+		}
+	};
+	return walk;
+};

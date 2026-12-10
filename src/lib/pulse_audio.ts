@@ -1,4 +1,5 @@
 import { noop } from '@fuzdev/fuz_util/function.ts';
+import { clamp } from '@fuzdev/fuz_util/maths.ts';
 
 import {
 	DEFAULT_VOLUME,
@@ -6,7 +7,7 @@ import {
 	volume_to_gain,
 	type Volume
 } from './audio_helpers.ts';
-import { midi_to_freq } from './music.ts';
+import { midi_to_freq, type Semitones } from './music.ts';
 import type { StopPlaying } from './play_note.ts';
 import {
 	PulseRate,
@@ -26,7 +27,10 @@ import {
 	PulseWaveform,
 	DEFAULT_PULSE_WAVEFORM,
 	PulsePitch,
-	DEFAULT_PULSE_PITCH
+	DEFAULT_PULSE_PITCH,
+	PULSE_MELODY_INTERVALS,
+	to_pulse_melody_note_pulses,
+	create_pulse_melody_walk
 } from './pulse.ts';
 import {
 	create_pulse_swell_wave,
@@ -36,16 +40,19 @@ import {
 	create_pulse_train_samples,
 	create_pulse_noise_samples,
 	type PulseTrainParams,
-	create_pulse_train_loop,
+	type PulseModulatedParams,
+	create_pulse_balanced_train_loop,
+	create_pulse_raw_train_loop,
+	create_pulse_modulated_samples,
+	scale_samples,
+	to_pulse_train_level,
 	to_pulse_train_reference_loudness,
-	to_pulse_gate_level
+	to_pulse_gate_level,
+	to_pulse_swell_power,
+	to_pulse_bands,
+	to_pulse_balance_level,
+	PULSE_TONE_LEVEL
 } from './pulse_render.ts';
-
-/**
- * Scales the tones down toward the loudness of the `click` sound,
- * which is silent for most of each period.
- */
-export const PULSE_TONE_LEVEL = 0.5; // TODO tune by ear, this roughly matches the sounds' power at the default rate, and matching loudness instead is an open question in `docs/pulse-research.md`
 
 /**
  * A playing pulse, adjustable until it's stopped.
@@ -111,9 +118,15 @@ export interface PulseVoiceOptions {
 	 * Used by only the sounds that have a pitch, see `pulse_sound_is_pitched`.
 	 */
 	waveform?: PulseWaveform;
+	/**
+	 * Whether the pitch wanders as a melody instead of holding,
+	 * used by only the sounds that have a pitch, see `pulse_sound_is_pitched`.
+	 * It can't change while playing, so a change means starting a new pulse.
+	 */
+	melody?: boolean;
 	volume?: Volume;
 	/**
-	 * The source of the `noise` sound's randomness.
+	 * The source of the randomness of the `noise` sound and of a melody.
 	 */
 	random?: () => number;
 }
@@ -147,20 +160,29 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 	output.gain.setTargetAtTime(volume_to_gain(volume), ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
 	output.connect(ac.destination);
 
-	const source = pulse_sound_is_train(sound)
-		? start_train_source(ac, output, sound, {
-				rate,
-				pitch,
-				width: options.width ?? DEFAULT_PULSE_WIDTHS[sound],
-				waveform
-			})
-		: start_modulated_source(
-				ac,
-				output,
-				sound,
-				{ rate, pitch, duty, depth, sharpness, waveform },
-				random
-			);
+	const melody = options.melody === true && pulse_sound_is_pitched(sound);
+	let source: PulseSource;
+	if (pulse_sound_is_train(sound)) {
+		const params = {
+			rate,
+			pitch,
+			width: options.width ?? DEFAULT_PULSE_WIDTHS[sound],
+			waveform
+		};
+		source =
+			melody && sound === 'pip'
+				? start_melody_train_source(ac, output, sound, params, random)
+				: start_train_source(ac, output, sound, params);
+	} else {
+		source = start_modulated_source(
+			ac,
+			output,
+			sound,
+			{ rate, pitch, duty, depth, sharpness, waveform },
+			random,
+			melody
+		);
+	}
 
 	let stopped = false;
 	return {
@@ -386,7 +408,7 @@ const start_train_source = (
 		return reference.loudness;
 	};
 	const loop = start_swappable_loop(ac, output, () => ({
-		samples: create_pulse_train_loop(sound, ac.sampleRate, params, get_reference_loudness),
+		samples: create_pulse_balanced_train_loop(sound, ac.sampleRate, params, get_reference_loudness),
 		rate: params.rate
 	}));
 	const update = (changes: Partial<PulseTrainParams>, affects_sound = true): void => {
@@ -407,32 +429,290 @@ const start_train_source = (
 };
 
 /**
- * The settings a modulated sound starts from.
+ * How many notes of a melody are scheduled at a time, see `start_melody_clock`.
  */
-interface PulseModulatedParams {
-	rate: PulseRate;
-	pitch: PulsePitch;
-	duty: PulseDuty;
-	depth: PulseDepth;
-	sharpness: PulseSharpness;
-	waveform: PulseWaveform;
+export const PULSE_MELODY_CHUNK_LENGTH = 16;
+
+/**
+ * The time constant of the glide from one note of a melody to the next, in seconds,
+ * for the sounds whose tone plays on between pulses, where a jump could be heard as a blip.
+ */
+export const PULSE_MELODY_GLIDE_TIME_CONSTANT = 0.008;
+
+interface MelodyClock {
+	/**
+	 * Stops scheduling more of the melody.
+	 */
+	cancel: () => void;
 }
+
+/**
+ * Schedules a melody without end, a chunk of notes at a time and always a chunk ahead.
+ * Each chunk is scheduled when a silent source ends with the chunk two before it,
+ * an event of the audio clock and not a timer, so it keeps up in a background tab.
+ * @param ac
+ * @param destination - where the silent sources connect, so the context runs them
+ * @param schedule_chunk - schedules the next chunk, returning when it ends on the audio clock
+ */
+const start_melody_clock = (
+	ac: AudioContext,
+	destination: AudioNode,
+	schedule_chunk: () => number
+): MelodyClock => {
+	let cancelled = false;
+	const first_end = schedule_chunk();
+	let ahead_end = schedule_chunk();
+	const wait = (end: number): void => {
+		const node = ac.createConstantSource();
+		node.offset.setValueAtTime(0, ac.currentTime);
+		node.connect(destination);
+		node.start();
+		node.stop(end);
+		node.onended = () => {
+			node.disconnect();
+			if (cancelled) return;
+			const next_end = ahead_end;
+			ahead_end = schedule_chunk();
+			wait(next_end);
+		};
+	};
+	wait(first_end);
+	return {
+		cancel: () => {
+			cancelled = true;
+		}
+	};
+};
+
+/**
+ * Plays a `pip` whose pitch wanders as a melody. A pip's pitch is rendered into its loop,
+ * so each note plays the loop of its pitch for a whole number of pulses,
+ * starting and stopping in the quiet between pips, and the pulses never break step.
+ * The notes share one level, the one at the `PulsePitch`, like an instrument's.
+ *
+ * A setting change starts the melody's schedule over from the note that's playing,
+ * crossfading like `start_swappable_loop` does.
+ */
+const start_melody_train_source = (
+	ac: AudioContext,
+	output: AudioNode,
+	sound: 'pip',
+	initial_params: PulseTrainParams,
+	random: () => number
+): PulseSource => {
+	interface Note {
+		/**
+		 * The pulses it spans, from `start` up to `end`, counted from the schedule's first.
+		 */
+		start: number;
+		end: number;
+		/**
+		 * Where it is in `PULSE_MELODY_INTERVALS`.
+		 */
+		index: number;
+	}
+	interface Schedule {
+		fade: GainNode;
+		clock: MelodyClock;
+		/**
+		 * The notes that haven't ended, each with when it stops on the audio clock, in seconds.
+		 */
+		nodes: Map<AudioBufferSourceNode, number>;
+		notes: Array<Note>;
+		/**
+		 * How many pulses a loop holds and how many samples long it is.
+		 */
+		periods: number;
+		length: number;
+		/**
+		 * The sample on the audio clock where the schedule's first pulse begins.
+		 */
+		origin: number;
+		cancelled: boolean;
+	}
+	const sample_rate = ac.sampleRate;
+	const walk = create_pulse_melody_walk(random);
+	let params = initial_params;
+
+	/**
+	 * @param time - when to start on the audio clock, in seconds, on a sample
+	 * @param phase - how far into a pulse to start, from 0 to 1
+	 * @param resumed - the note to start with and how many pulses of it are left,
+	 * or `null` to start with the walk's next
+	 */
+	const start_schedule = (
+		time: number,
+		phase: number,
+		resumed: { index: number; pulses: number } | null
+	): Schedule => {
+		const { rate } = params;
+		// every note takes the level of the loop at the `PulsePitch`
+		const base = create_pulse_raw_train_loop(sound, sample_rate, params);
+		const width_level = to_pulse_train_level(base, sound, sample_rate, params);
+		scale_samples(base, width_level);
+		const level =
+			width_level * to_pulse_balance_level(to_pulse_bands(base, sample_rate, false), sample_rate);
+		const buffers: Map<Semitones, AudioBuffer> = new Map();
+		const to_buffer = (interval: Semitones): AudioBuffer => {
+			let buffer = buffers.get(interval);
+			if (!buffer) {
+				const samples = create_pulse_raw_train_loop(sound, sample_rate, {
+					...params,
+					pitch: params.pitch + interval
+				});
+				scale_samples(samples, level);
+				buffer = ac.createBuffer(1, samples.length, sample_rate);
+				buffer.copyToChannel(samples, 0);
+				buffers.set(interval, buffer);
+			}
+			return buffer;
+		};
+		const periods = Math.max(1, Math.round(rate));
+		const length = base.length;
+		// where a pulse begins in samples from the first, placed like `create_pulse_train_samples` does
+		const to_position = (pulse: number): number =>
+			Math.floor(pulse / periods) * length + Math.round(((pulse % periods) * sample_rate) / rate);
+		const start_sample = Math.round(time * sample_rate);
+		const origin = start_sample - Math.round((phase * sample_rate) / rate);
+		const fade = ac.createGain();
+		fade.connect(output);
+		const nodes: Map<AudioBufferSourceNode, number> = new Map();
+		const notes: Array<Note> = [];
+		const note_pulses = to_pulse_melody_note_pulses(rate);
+		let pulse = 0;
+		let first = true;
+		const schedule_chunk = (): number => {
+			if (!first) {
+				// a chunk scheduled late skips ahead to the pulse that's next, keeping step
+				const now = ((ac.currentTime * sample_rate - origin) / length) * periods;
+				pulse = Math.max(pulse, Math.ceil(now) + 1);
+			}
+			for (let i = 0; i < PULSE_MELODY_CHUNK_LENGTH; i++) {
+				let interval: Semitones;
+				let pulses = note_pulses;
+				if (first && resumed) {
+					walk.index = resumed.index;
+					interval = PULSE_MELODY_INTERVALS[resumed.index]!;
+					pulses = resumed.pulses;
+				} else {
+					interval = walk.next();
+				}
+				const position = to_position(pulse);
+				const start = first ? start_sample : origin + position;
+				const offset = first ? start_sample - origin : position % length;
+				const node = ac.createBufferSource();
+				node.buffer = to_buffer(interval);
+				node.loop = true;
+				node.connect(fade);
+				const end = (origin + to_position(pulse + pulses)) / sample_rate;
+				node.start(start / sample_rate, offset / sample_rate);
+				node.stop(end);
+				node.onended = () => {
+					node.disconnect();
+					nodes.delete(node);
+					if (schedule.cancelled && nodes.size === 0) fade.disconnect();
+				};
+				nodes.set(node, end);
+				notes.push({ start: pulse, end: pulse + pulses, index: walk.index });
+				pulse += pulses;
+				first = false;
+			}
+			// the notes still to play are all a new schedule needs to find the one that's playing
+			notes.splice(0, Math.max(0, notes.length - PULSE_MELODY_CHUNK_LENGTH * 3));
+			return (origin + to_position(pulse)) / sample_rate;
+		};
+		const schedule: Schedule = {
+			fade,
+			clock: start_melody_clock(ac, fade, schedule_chunk),
+			nodes,
+			notes,
+			periods,
+			length,
+			origin,
+			cancelled: false
+		};
+		return schedule;
+	};
+
+	const to_start_time = (): number =>
+		to_sample_time(ac.currentTime + to_pulse_loop_lookahead(ac), sample_rate);
+	let playing = start_schedule(to_start_time(), 0, null);
+
+	const cancel = (schedule: Schedule, time: number): void => {
+		schedule.cancelled = true;
+		schedule.clock.cancel();
+		// a note that hasn't started is stopped before it does, so it never plays,
+		// and one that ends sooner keeps its end, so it doesn't play on over the next
+		for (const [node, end] of schedule.nodes) {
+			if (end > time) node.stop(time);
+		}
+	};
+
+	const update = (changes: Partial<PulseTrainParams>): void => {
+		params = { ...params, ...changes };
+		const previous = playing;
+		const time = to_start_time();
+		const position = ((time * sample_rate - previous.origin) / previous.length) * previous.periods;
+		const pulse = Math.max(0, Math.floor(position + 1e-6));
+		const phase = clamp(position - pulse, 0, 1);
+		const note = previous.notes.find((n) => pulse >= n.start && pulse < n.end);
+		playing = start_schedule(
+			time,
+			phase,
+			note ? { index: note.index, pulses: note.end - pulse } : null
+		);
+		playing.fade.gain.setValueAtTime(0, time);
+		playing.fade.gain.setTargetAtTime(1, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+		previous.fade.gain.setTargetAtTime(0, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+		cancel(previous, time + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH);
+	};
+	return {
+		set_rate: (rate) => update({ rate }),
+		set_pitch: (pitch) => update({ pitch }),
+		set_width: (width) => update({ width }),
+		set_duty: noop,
+		set_depth: noop,
+		set_sharpness: noop,
+		set_waveform: (waveform) => update({ waveform }),
+		stop: (time) => {
+			cancel(playing, time);
+			// the notes end at different times, so a silent source marks the end of the sound
+			const ended = ac.createConstantSource();
+			ended.offset.setValueAtTime(0, ac.currentTime);
+			ended.connect(playing.fade);
+			ended.start();
+			return stop_node(ended, time);
+		}
+	};
+};
+
+/**
+ * The level of the `noise` sound's carrier, which peaks at full scale.
+ */
+const PULSE_NOISE_LEVEL = 1;
 
 const start_modulated_source = (
 	ac: AudioContext,
 	output: AudioNode,
 	sound: PulseModulatedSound,
-	params: PulseModulatedParams,
-	random: () => number
+	initial_params: PulseModulatedParams,
+	random: () => number,
+	melody: boolean
 ): PulseSource => {
+	let params = initial_params;
 	// the carrier passes through `envelope`, whose gain the modulator moves between a floor and `level`
 	const envelope = ac.createGain();
-	envelope.connect(output);
-	const level = sound === 'noise' ? 1 : PULSE_TONE_LEVEL;
-	const carrier =
-		sound === 'noise'
-			? start_noise_carrier(ac, envelope, random)
-			: start_tone_carrier(ac, envelope, params.pitch, params.waveform);
+	const level = sound === 'noise' ? PULSE_NOISE_LEVEL : PULSE_TONE_LEVEL;
+	const noise = sound === 'noise' ? create_pulse_noise_samples(ac.sampleRate, random) : null;
+	const carrier = noise
+		? start_noise_carrier(ac, envelope, noise)
+		: start_tone_carrier(
+				ac,
+				envelope,
+				params.pitch,
+				params.waveform,
+				melody ? { random, get_rate: () => params.rate } : null
+			);
 	const modulator =
 		sound === 'gated_tone'
 			? start_gate_modulator(ac, envelope.gain, params.rate, params.duty, params.depth, level)
@@ -444,14 +724,66 @@ const start_modulated_source = (
 					params.sharpness,
 					level
 				);
+	// balances the loudness against the other sounds, after the envelope so its numbers stay its own
+	const balance = ac.createGain();
+	envelope.connect(balance);
+	balance.connect(output);
+	// modulating noise barely moves its spectrum, so its bands are measured once and scaled
+	const noise_bands = noise && to_pulse_bands(noise, ac.sampleRate, true);
+	const to_bands = (): Float64Array => {
+		if (sound !== 'noise') {
+			return to_pulse_bands(
+				create_pulse_modulated_samples(sound, ac.sampleRate, params),
+				ac.sampleRate,
+				true
+			);
+		}
+		const wave = create_pulse_swell_wave(params.sharpness);
+		const power =
+			(level * to_pulse_swell_level(wave, params.depth)) ** 2 *
+			to_pulse_swell_power(wave, params.depth);
+		return noise_bands!.map((v) => v * power);
+	};
+	const update_balance = (smooth: boolean): void => {
+		const value = to_pulse_balance_level(to_bands(), ac.sampleRate);
+		if (smooth) {
+			balance.gain.setTargetAtTime(value, ac.currentTime, SMOOTH_GAIN_TIME_CONSTANT);
+		} else {
+			balance.gain.setValueAtTime(value, ac.currentTime);
+		}
+	};
+	update_balance(false);
+	const update = (changes: Partial<PulseModulatedParams>, affects_sound = true): void => {
+		params = { ...params, ...changes };
+		if (affects_sound) update_balance(true);
+	};
+	const pitched = pulse_sound_is_pitched(sound);
 	return {
-		set_rate: modulator.set_rate,
-		set_pitch: carrier.set_pitch,
+		set_rate: (rate) => {
+			modulator.set_rate(rate);
+			update({ rate });
+		},
+		set_pitch: (pitch) => {
+			carrier.set_pitch(pitch);
+			update({ pitch }, pitched);
+		},
 		set_width: noop,
-		set_duty: modulator.set_duty,
-		set_depth: modulator.set_depth,
-		set_sharpness: modulator.set_sharpness,
-		set_waveform: carrier.set_waveform,
+		set_duty: (duty) => {
+			modulator.set_duty(duty);
+			update({ duty }, sound === 'gated_tone');
+		},
+		set_depth: (depth) => {
+			modulator.set_depth(depth);
+			update({ depth });
+		},
+		set_sharpness: (sharpness) => {
+			modulator.set_sharpness(sharpness);
+			update({ sharpness }, sound !== 'gated_tone');
+		},
+		set_waveform: (waveform) => {
+			carrier.set_waveform(waveform);
+			update({ waveform }, pitched);
+		},
 		stop: (time) => {
 			modulator.stop(time);
 			return carrier.stop(time);
@@ -466,11 +798,15 @@ type PulseModulator = Pick<
 	'set_rate' | 'set_duty' | 'set_depth' | 'set_sharpness' | 'stop'
 >;
 
+/**
+ * @param melody - what a melody needs to wander the pitch, or `null` to hold it
+ */
 const start_tone_carrier = (
 	ac: AudioContext,
 	destination: AudioNode,
 	pitch: PulsePitch,
-	waveform: PulseWaveform
+	waveform: PulseWaveform,
+	melody: { random: () => number; get_rate: () => PulseRate } | null
 ): PulseCarrier => {
 	// evens out the loudness of the waveforms
 	const waveform_level = ac.createGain();
@@ -481,6 +817,27 @@ const start_tone_carrier = (
 	oscillator.frequency.setValueAtTime(midi_to_freq(pitch), ac.currentTime);
 	oscillator.connect(waveform_level);
 	oscillator.start();
+	// a melody moves `detune` and leaves `frequency` to the pitch, so the pitch transposes it
+	let clock: MelodyClock | null = null;
+	if (melody) {
+		const walk = create_pulse_melody_walk(melody.random);
+		let time = ac.currentTime;
+		clock = start_melody_clock(ac, destination, () => {
+			// a chunk scheduled late starts now instead of in the past
+			time = Math.max(time, ac.currentTime);
+			const rate = melody.get_rate();
+			const duration = to_pulse_melody_note_pulses(rate) / rate;
+			for (let i = 0; i < PULSE_MELODY_CHUNK_LENGTH; i++) {
+				oscillator.detune.setTargetAtTime(
+					walk.next() * 100,
+					time,
+					PULSE_MELODY_GLIDE_TIME_CONSTANT
+				);
+				time += duration;
+			}
+			return time;
+		});
+	}
 	return {
 		set_pitch: (pitch) => {
 			oscillator.frequency.setTargetAtTime(
@@ -497,21 +854,19 @@ const start_tone_carrier = (
 				SMOOTH_GAIN_TIME_CONSTANT
 			);
 		},
-		stop: (time) => stop_node(oscillator, time)
+		stop: (time) => {
+			clock?.cancel();
+			return stop_node(oscillator, time);
+		}
 	};
 };
 
 const start_noise_carrier = (
 	ac: AudioContext,
 	destination: AudioNode,
-	random: () => number
+	samples: Float32Array<ArrayBuffer>
 ): PulseCarrier => {
-	const node = start_loop(
-		ac,
-		destination,
-		create_pulse_noise_samples(ac.sampleRate, random),
-		ac.currentTime
-	);
+	const node = start_loop(ac, destination, samples, ac.currentTime);
 	return {
 		// noise has no pitch
 		set_pitch: noop,

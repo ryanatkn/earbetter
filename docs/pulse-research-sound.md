@@ -135,12 +135,10 @@ sparser shapes beat a sine.
   - Comparisons that match the measured level favor pulses, since the pulses
     then sound louder, which may be part of why Han et al. and Nagatani et
     al. disagree.
-  - This app balances its tones against its `click` with a fixed level that
-    roughly matches their power, and it levels each train sound across
-    widths by A-weighted power, the study's measure. Either way its `click`
-    and `pip` likely sound much louder than its `tone` at one volume setting,
-    and a response compared across them at one setting is confounded by
-    loudness.
+  - Matched by power, as this app's sounds were, a `click` and `pip` likely
+    sound much louder than a `tone` at one volume setting, and a response
+    compared across them at one setting is confounded by loudness. The app
+    now goes halfway toward matching loudness, see [Level](#level).
 
   The paper also cites a conference report by the same group that the
   consistency of the response's timing rises about 0.2% per dB.
@@ -204,6 +202,49 @@ device's output.
 - For comparison, Chan et al. played clicks at 68 to 78 dB, McFadden et al.
   clicks and noise at 75 dB SPL, Voicikas bursts and tones at 60 dBA, and
   Sato et al. music capped at 80 dBA that listeners set to about 58 dBA.
+
+How the app balances its sounds, all reasoning:
+
+- It estimates loudness by splitting a sound into the ear's frequency bands,
+  compressing the power in each, and summing them. A click spreads its power
+  across many bands and a tone keeps it in one, so at equal power the click
+  comes out louder, which is the direction of Nagatani, Chikamori, and Aiba's
+  corrections.
+- The estimate's three constants are fit to that study's three sounds, which
+  it reproduces at about 0, 13, and 19 dB against the measured 0.1, 12.5, and
+  20.8. Three sounds can't confirm three constants, the study matched them at
+  one pitch and level over headphones, and the estimate ignores how hearing
+  follows a sound over time. It's a rough guide, not a measurement.
+- So the app moves each sound only halfway, in dB, from its power-matched
+  level toward the loudness of `tone` at its defaults, and only ever down. At
+  the defaults that turns `click` and `noise` down the most, about 7 to 8 dB,
+  and `pip` the least, about 2 dB. `noise` and `gated_tone` weren't in the
+  study, so theirs rest on the estimate alone.
+
+## Variation
+
+Whether the sound can vary as it plays. The page keeps the timing fixed and
+offers a melody, off by default, that moves only the pitch of `pip`, `tone`,
+and `gated_tone`.
+
+- Timing. The response is the brain following a steady rate, so irregular
+  timing works against it. The mouse studies behind the trials, Iaccarino et
+  al. (Nature, 2016) and Martorell et al. above, are recalled as including a
+  control with pulses at irregular intervals and the same average rate, which
+  didn't have the effects of the steady 40 Hz. Memory, not looked up, and no
+  study of irregular timing in people was looked for.
+- Pitch. Kuriki et al., under [Carrier](#carrier), found the response
+  unchanged from 440 to 990 Hz at a matched loudness, so a pitch that moves
+  inside a range like that should cost little. Reasoning: no study here
+  varied the pitch while it played. The app's melody spans an octave each way
+  from the pitch, wider than that range at its low end, and doesn't match the
+  loudness of its notes.
+- Content. Sato et al., under [Other formats](#other-formats), modulated
+  whole songs at 40 Hz and most listeners wanted to keep using it, though it
+  measured comfort and not the response.
+- Attention. Voicikas, under [Sound](#sound), found the response to noise
+  bursts rose when listeners attended to them and fell when they read. That
+  a less monotonous sound holds attention better over an hour is a guess.
 
 ## Other formats
 

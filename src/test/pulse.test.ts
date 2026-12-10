@@ -1,4 +1,5 @@
 import * as s from '@fuzdev/fuz_schema/schema.ts';
+import { create_random_alea } from '@fuzdev/fuz_util/random_alea.ts';
 import { describe, test, assert } from 'vitest';
 
 import {
@@ -24,7 +25,13 @@ import {
 	PulseWidth,
 	to_pulse_option_label,
 	to_pulse_width_position,
-	to_pulse_width_range
+	to_pulse_width_range,
+	PULSE_MELODY_INTERVALS,
+	PULSE_MELODY_STEPS,
+	PULSE_MELODY_NOTE_DURATION,
+	create_pulse_melody_walk,
+	pulse_sound_plays_melody,
+	to_pulse_melody_note_pulses
 } from '#lib/pulse.ts';
 import { assert_close } from './pulse_test_helpers.ts';
 
@@ -192,4 +199,87 @@ test('pulse_sound_has_sharpness is true for the sounds that swell', () => {
 		pulse_sounds.filter((sound) => pulse_sound_has_sharpness(sound)),
 		['tone', 'noise']
 	);
+});
+
+describe('pulse_sound_plays_melody', () => {
+	test('takes a melody and a sound made from a tone', () => {
+		for (const sound of pulse_sounds) {
+			assert.ok(!pulse_sound_plays_melody(sound, 'none'));
+		}
+		assert.deepEqual(
+			pulse_sounds.filter((sound) => pulse_sound_plays_melody(sound, 'wander')),
+			['pip', 'tone', 'gated_tone']
+		);
+	});
+});
+
+describe('PULSE_MELODY_INTERVALS', () => {
+	test('is the major pentatonic scale an octave each way, from low to high', () => {
+		assert.deepEqual(PULSE_MELODY_INTERVALS, [-12, -10, -8, -5, -3, 0, 2, 4, 7, 9, 12]);
+	});
+});
+
+describe('to_pulse_melody_note_pulses', () => {
+	test('is the whole number of pulses nearest the note duration', () => {
+		assert.strictEqual(
+			to_pulse_melody_note_pulses(40),
+			Math.round(PULSE_MELODY_NOTE_DURATION * 40)
+		);
+		assert.strictEqual(to_pulse_melody_note_pulses(40.4) % 1, 0);
+	});
+});
+
+describe('create_pulse_melody_walk', () => {
+	test('starts on the pitch', () => {
+		const walk = create_pulse_melody_walk(create_random_alea('walk'));
+		assert.strictEqual(walk.next(), 0);
+		assert.strictEqual(PULSE_MELODY_INTERVALS[walk.index], 0);
+	});
+
+	test('steps along the intervals by its steps, staying inside them', () => {
+		const walk = create_pulse_melody_walk(create_random_alea('walk'));
+		const largest = Math.max(...PULSE_MELODY_STEPS.map((step) => Math.abs(step)));
+		let previous = walk.index;
+		const visited: Set<number> = new Set();
+		for (let i = 0; i < 2000; i++) {
+			const interval = walk.next();
+			assert.strictEqual(interval, PULSE_MELODY_INTERVALS[walk.index]);
+			assert.ok(Math.abs(walk.index - previous) <= largest);
+			previous = walk.index;
+			visited.add(walk.index);
+		}
+		// it reaches every note, both ends included
+		assert.strictEqual(visited.size, PULSE_MELODY_INTERVALS.length);
+	});
+
+	test('never repeats a note', () => {
+		assert.ok(!PULSE_MELODY_STEPS.includes(0));
+		const walk = create_pulse_melody_walk(create_random_alea('repeats'));
+		let previous = walk.next();
+		for (let i = 0; i < 2000; i++) {
+			const interval = walk.next();
+			assert.notStrictEqual(interval, previous);
+			previous = interval;
+		}
+	});
+
+	test('takes a step past either end the other way', () => {
+		// always the first step, two notes down
+		const down = create_pulse_melody_walk(() => 0);
+		down.next();
+		down.index = 1;
+		assert.strictEqual(down.next(), PULSE_MELODY_INTERVALS[3]);
+		// always the last step, two notes up
+		const up = create_pulse_melody_walk(() => 0.999);
+		up.next();
+		up.index = PULSE_MELODY_INTERVALS.length - 1;
+		assert.strictEqual(up.next(), PULSE_MELODY_INTERVALS.at(-3));
+	});
+
+	test('steps from wherever its index is set', () => {
+		const walk = create_pulse_melody_walk(() => 0);
+		walk.next();
+		walk.index = 5;
+		assert.strictEqual(walk.next(), PULSE_MELODY_INTERVALS[3]);
+	});
 });

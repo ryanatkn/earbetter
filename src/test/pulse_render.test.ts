@@ -33,7 +33,18 @@ import {
 	to_pulse_swell_exponent,
 	to_pulse_swell_level,
 	to_pulse_swell_value,
-	to_pulse_train_reference_loudness
+	to_pulse_train_reference_loudness,
+	PULSE_BAND_COUNT,
+	PULSE_LOUDNESS_BALANCE,
+	PULSE_TONE_LEVEL,
+	create_pulse_balanced_train_loop,
+	create_pulse_modulated_samples,
+	type PulseModulatedParams,
+	create_pulse_raw_train_loop,
+	to_pulse_balance_level,
+	to_pulse_bands,
+	to_pulse_loudness_gain,
+	to_pulse_train_level
 } from '#lib/pulse_render.ts';
 import { assert_close, train_loop } from './pulse_test_helpers.ts';
 
@@ -510,5 +521,244 @@ describe('create_pulse_noise_samples', () => {
 			largest_step = Math.max(largest_step, Math.abs(samples[i]! - samples[i - 1]!));
 		}
 		assert.ok(Math.abs(samples[0]! - samples.at(-1)!) <= largest_step);
+	});
+});
+
+const SAMPLE_RATE = 48000;
+
+const DEFAULT_MODULATED_PARAMS: PulseModulatedParams = {
+	rate: 40,
+	pitch: 69,
+	duty: 0.25,
+	depth: 1,
+	sharpness: 0.5,
+	waveform: 'sine'
+};
+
+const to_decibels = (gain: number): number => 20 * Math.log10(gain);
+
+describe('create_pulse_raw_train_loop', () => {
+	test('is the loop before leveling, which the level turns into the loop', () => {
+		const params = { rate: 40, pitch: 69, width: 4, waveform: 'sine' } as const;
+		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
+		const level = to_pulse_train_level(raw, 'click', SAMPLE_RATE, params);
+		assert.ok(level > 0 && level !== 1);
+		assert.deepEqual(
+			raw.map((v) => v * level),
+			create_pulse_train_loop('click', SAMPLE_RATE, params)
+		);
+	});
+
+	test('needs no leveling at the default width', () => {
+		const params = { rate: 40, pitch: 69, width: 1, waveform: 'sine' } as const;
+		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
+		assert.strictEqual(to_pulse_train_level(raw, 'click', SAMPLE_RATE, params), 1);
+	});
+});
+
+describe('create_pulse_modulated_samples', () => {
+	test('a tone peaks at the level its envelope swells to', () => {
+		const samples = create_pulse_modulated_samples('tone', SAMPLE_RATE, {
+			...DEFAULT_MODULATED_PARAMS,
+			sharpness: 0
+		});
+		const peak = samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+		assert_close(peak, PULSE_TONE_LEVEL, 0.01);
+	});
+
+	test('a gated tone at full depth is silent for the rest of each period', () => {
+		const samples = create_pulse_modulated_samples('gated_tone', SAMPLE_RATE, {
+			...DEFAULT_MODULATED_PARAMS,
+			duty: 0.25
+		});
+		const period = SAMPLE_RATE / 40;
+		for (let i = period / 2; i < period; i++) assert.strictEqual(samples[i], 0);
+		assert.ok(samples.subarray(0, period / 4).some((v) => v !== 0));
+	});
+
+	test('a shallower depth leaves the tone sounding between pulses', () => {
+		const samples = create_pulse_modulated_samples('gated_tone', SAMPLE_RATE, {
+			...DEFAULT_MODULATED_PARAMS,
+			depth: 0.5
+		});
+		const period = SAMPLE_RATE / 40;
+		assert.ok(samples.subarray(period / 2, period).some((v) => Math.abs(v) > 0.1));
+	});
+});
+
+describe('to_pulse_bands', () => {
+	const to_tone = (frequency: number, amplitude = 1): Float32Array =>
+		Float32Array.from(
+			{ length: 65536 },
+			(_, i) => amplitude * Math.sin((2 * Math.PI * frequency * i) / SAMPLE_RATE)
+		);
+
+	test('returns a power for each band, strongest at the band of a tone', () => {
+		const low = to_pulse_bands(to_tone(250), SAMPLE_RATE, true);
+		const high = to_pulse_bands(to_tone(4000), SAMPLE_RATE, true);
+		assert.strictEqual(low.length, PULSE_BAND_COUNT);
+		assert.ok(low.indexOf(Math.max(...low)) < high.indexOf(Math.max(...high)));
+	});
+
+	test('scales with the power of the sound', () => {
+		const one = to_pulse_bands(to_tone(1000), SAMPLE_RATE, true);
+		const half = to_pulse_bands(to_tone(1000, 0.5), SAMPLE_RATE, true);
+		for (let i = 0; i < one.length; i++) assert_close(half[i]!, one[i]! / 4, 1e-9);
+	});
+
+	test('weights a low tone below a tone the ear is more sensitive to', () => {
+		const sum = (bands: Float64Array): number => bands.reduce((total, v) => total + v, 0);
+		assert.ok(
+			sum(to_pulse_bands(to_tone(100), SAMPLE_RATE, true)) <
+				sum(to_pulse_bands(to_tone(1000), SAMPLE_RATE, true)) / 10
+		);
+	});
+
+	test('measures a loop whole, the same wherever its pulse sits in it', () => {
+		const loop = new Float32Array(SAMPLE_RATE);
+		loop.fill(1, 0, 48);
+		const shifted = new Float32Array(SAMPLE_RATE);
+		shifted.fill(1, 30000, 30048);
+		const a = to_pulse_bands(loop, SAMPLE_RATE, false);
+		const b = to_pulse_bands(shifted, SAMPLE_RATE, false);
+		for (let i = 0; i < a.length; i++) assert_close(b[i]! / a[i]!, 1, 1e-6);
+	});
+});
+
+describe('to_pulse_loudness_gain', () => {
+	const LENGTH = 65536;
+	const PERIOD = SAMPLE_RATE / 40;
+	const CARRIER = (2 * Math.PI * 1000) / SAMPLE_RATE;
+	const create = (to_value: (i: number) => number): Float32Array =>
+		Float32Array.from({ length: LENGTH }, (_, i) => to_value(i));
+
+	/**
+	 * How many dB `samples` has to come down to sound as loud as a steady 1 kHz tone,
+	 * starting from the same A-weighted level, the measure of Nagatani, Chikamori, and Aiba (2025).
+	 */
+	const to_correction = (samples: Float32Array): number => {
+		const reference = create((i) => Math.sin(CARRIER * i));
+		const to_level = (v: Float32Array): number =>
+			to_pulse_loudness(v.subarray(0, SAMPLE_RATE), SAMPLE_RATE);
+		const matched = Math.sqrt(to_level(reference) / to_level(samples));
+		return -to_decibels(
+			to_pulse_loudness_gain(
+				to_pulse_bands(
+					samples.map((v) => v * matched),
+					SAMPLE_RATE,
+					true
+				),
+				to_pulse_bands(reference, SAMPLE_RATE, true)
+			)
+		);
+	};
+
+	// the study's corrections, each reproduced to within 2 dB
+	test('a tone modulated at 40 Hz is about as loud as a steady one', () => {
+		const samples = create(
+			(i) => (0.5 + 0.5 * Math.cos((2 * Math.PI * 40 * i) / SAMPLE_RATE)) * Math.sin(CARRIER * i)
+		);
+		assert_close(to_correction(samples), 0.1, 2);
+	});
+
+	test('one cycle of a tone each period is much louder', () => {
+		const samples = create((i) => (i % PERIOD < 48 ? Math.sin(CARRIER * (i % PERIOD)) : 0));
+		assert_close(to_correction(samples), 12.5, 2);
+	});
+
+	test('a 1 ms click each period is louder still', () => {
+		const samples = create((i) => (i % PERIOD < 48 ? 1 : 0));
+		assert_close(to_correction(samples), 20.8, 2);
+	});
+
+	test('is 1 for the reference itself and for a silent sound', () => {
+		const bands = to_pulse_bands(
+			create((i) => Math.sin(CARRIER * i)),
+			SAMPLE_RATE,
+			true
+		);
+		assert_close(to_pulse_loudness_gain(bands, bands), 1, 1e-4);
+		assert.strictEqual(to_pulse_loudness_gain(new Float64Array(PULSE_BAND_COUNT), bands), 1);
+	});
+
+	test('turns a quieter copy of the reference back up by what it lost', () => {
+		const loud = to_pulse_bands(
+			create((i) => Math.sin(CARRIER * i)),
+			SAMPLE_RATE,
+			true
+		);
+		assert_close(
+			to_pulse_loudness_gain(
+				loud.map((v) => v / 4),
+				loud
+			),
+			2,
+			1e-3
+		);
+	});
+});
+
+describe('to_pulse_balance_level', () => {
+	const to_tone_bands = (params: Partial<PulseModulatedParams> = {}): Float64Array =>
+		to_pulse_bands(
+			create_pulse_modulated_samples('tone', SAMPLE_RATE, {
+				...DEFAULT_MODULATED_PARAMS,
+				...params
+			}),
+			SAMPLE_RATE,
+			true
+		);
+	const to_train_bands = (sound: 'click' | 'soft_click' | 'pip'): Float64Array =>
+		to_pulse_bands(train_loop(sound, SAMPLE_RATE, { rate: 40 }), SAMPLE_RATE, false);
+
+	test('leaves the default tone as it is, the sound the others are balanced against', () => {
+		assert_close(to_pulse_balance_level(to_tone_bands(), SAMPLE_RATE), 1, 1e-4);
+	});
+
+	test('turns each train sound down, the click the most', () => {
+		const click = to_pulse_balance_level(to_train_bands('click'), SAMPLE_RATE);
+		const soft_click = to_pulse_balance_level(to_train_bands('soft_click'), SAMPLE_RATE);
+		const pip = to_pulse_balance_level(to_train_bands('pip'), SAMPLE_RATE);
+		assert.ok(click < soft_click && soft_click < pip && pip < 1);
+		// several dB, not a token nudge and not most of its level
+		assert.ok(to_decibels(click) < -4 && to_decibels(click) > -12);
+	});
+
+	test('never turns a sound up', () => {
+		assert.strictEqual(to_pulse_balance_level(to_tone_bands({ pitch: 45 }), SAMPLE_RATE), 1);
+	});
+
+	test('moves partway by the balance, from none of the way to all of it', () => {
+		const bands = to_train_bands('click');
+		const full = to_pulse_balance_level(bands, SAMPLE_RATE, 1);
+		assert.strictEqual(to_pulse_balance_level(bands, SAMPLE_RATE, 0), 1);
+		assert_close(to_pulse_balance_level(bands, SAMPLE_RATE, 0.5), Math.sqrt(full));
+		assert_close(to_pulse_balance_level(bands, SAMPLE_RATE), full ** PULSE_LOUDNESS_BALANCE);
+	});
+
+	test('all the way makes a sound as loud as the default tone', () => {
+		const bands = to_train_bands('click');
+		const full = to_pulse_balance_level(bands, SAMPLE_RATE, 1);
+		assert_close(
+			to_pulse_loudness_gain(
+				bands.map((v) => v * full * full),
+				to_tone_bands()
+			),
+			1,
+			1e-3
+		);
+	});
+});
+
+describe('create_pulse_balanced_train_loop', () => {
+	test('is the train loop turned down by its balance level', () => {
+		const params = { rate: 40, pitch: 69, width: 1, waveform: 'sine' } as const;
+		const loop = create_pulse_train_loop('click', SAMPLE_RATE, params);
+		const level = to_pulse_balance_level(to_pulse_bands(loop, SAMPLE_RATE, false), SAMPLE_RATE);
+		assert.ok(level < 1);
+		assert.deepEqual(
+			create_pulse_balanced_train_loop('click', SAMPLE_RATE, params),
+			loop.map((v) => v * level)
+		);
 	});
 });

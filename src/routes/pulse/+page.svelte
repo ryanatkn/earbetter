@@ -8,6 +8,7 @@
 		pulse_sound_has_depth,
 		pulse_sound_has_sharpness,
 		pulse_sound_is_pitched,
+		pulse_melodies,
 		pulse_sounds,
 		pulse_waveforms,
 		to_pulse_option_label
@@ -127,6 +128,13 @@
 				disabled={!pulse_sound_is_pitched(pulse.sound)}
 			/>
 			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pulse_sound_is_pitched(pulse.sound)} />
+			<ChoiceControl
+				bind:value={pulse.melody}
+				options={pulse_melodies}
+				label="melody"
+				columns={2}
+				disabled={!pulse_sound_is_pitched(pulse.sound)}
+			/>
 		</fieldset>
 		{#if pulse.restorable}
 			<button type="button" class="width:100%" onclick={pulse.restore}>restore</button>
@@ -135,6 +143,11 @@
 		{/if}
 	</form>
 	<PulseAudioReadout {audio_context} playing={pulse.playing} />
+	<section class="mb_xl3">
+		<button type="button" class="big" onclick={pulse.toggle}>
+			{pulse.playing ? 'stop pulse' : 'play pulse'}
+		</button>
+	</section>
 	<Footer />
 </main>
 

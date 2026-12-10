@@ -73,6 +73,8 @@ The settings, each used only by the sounds it applies to:
   at `0` to a brief peak at `1`, made by raising a sine swell to a power from
   1 to 16
 - **pitch** and **waveform**: the tone inside `pip`, `tone`, and `gated_tone`
+- **melody**: whether that tone's pitch holds or wanders, off by default. Only
+  the pitch moves, and the pulses keep their rate and timing.
 
 ## How the defaults follow
 
@@ -91,6 +93,12 @@ The settings, each used only by the sounds it applies to:
 - The waveform is a sine, the `pip` width of 5 ms holds a few cycles of its
   tone, and the `gated_tone` ramps are just long enough not to click. These
   are picks by ear, not from a study.
+- The timing never varies, and the melody is off. A melody changes only the
+  pitch, which Kuriki et al. found the response indifferent to at a matched
+  loudness. See [Variation](pulse-research-sound.md#variation).
+- The sounds' levels sit halfway between matching their power and matching
+  an estimate of their loudness, on Nagatani, Chikamori, and Aiba. Halfway is
+  a pick. See [Level](pulse-research-sound.md#level).
 
 ## The findings that matter most
 
@@ -105,10 +113,11 @@ The settings, each used only by the sounds it applies to:
 - **The app's sounds likely aren't equally loud.** A loudness-matching study
   found a 1 ms click had to come down about 21 dB and a one-cycle pip about
   12 dB to sound as loud as a modulated tone at the same A-weighted level. The
-  app balances its sounds by power, which is close to that measure, so its
-  `click` and `pip` likely sound much louder than its `tone` at one volume
-  setting, which is reasoning. Since the response grows with loudness, comparisons across
-  sounds at one setting are confounded by loudness. See
+  app moves its sounds halfway from matched power toward matched loudness, by
+  an estimate fit to that study, so its `click` likely still sounds louder
+  than its `tone` at one volume setting, which is reasoning. Since the
+  response grows with loudness, comparisons across sounds at one setting are
+  confounded by loudness. See
   [Envelope shape](pulse-research-sound.md#envelope-shape) and
   [Level](pulse-research-sound.md#level).
 - **A full-screen 40 Hz flash is a seizure risk** and fails WCAG 2.3.1 by
@@ -122,9 +131,12 @@ The settings, each used only by the sounds it applies to:
   `gated_tone` duty against. Needs the full text.
 - Whether clicks or modulated tones drive a stronger response in people, at a
   matched pitch and a matched loudness.
-- Whether to balance this app's sounds by loudness instead of power, given
-  Nagatani, Chikamori, and Aiba's corrections. It would make `click` and `pip`
-  far quieter than now.
+- How far to balance this app's sounds toward equal loudness. It goes
+  halfway, by an estimate that three matched sounds can't confirm, and the
+  rest is for the ear to tune.
+- Whether irregular timing weakens the response in people, and whether the
+  mouse studies' irregular control is described right. Both are from memory
+  under [Variation](pulse-research-sound.md#variation).
 - Whether click width changes the response. Nothing found.
 - For a light, whether a rate under 40 Hz would be the better default, as Lee
   et al. and Park et al. found, and whether to tie it to the sound's rate.

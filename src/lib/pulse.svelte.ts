@@ -5,6 +5,7 @@ import { DEFAULT_VOLUME, type Volume } from './audio_helpers.ts';
 import {
 	DEFAULT_PULSE_DEPTH,
 	DEFAULT_PULSE_DUTY,
+	DEFAULT_PULSE_MELODY,
 	DEFAULT_PULSE_PITCH,
 	DEFAULT_PULSE_RATE,
 	DEFAULT_PULSE_SHARPNESS,
@@ -12,9 +13,11 @@ import {
 	DEFAULT_PULSE_WAVEFORM,
 	DEFAULT_PULSE_WIDTHS,
 	pulse_sound_is_train,
+	pulse_sound_plays_melody,
 	to_pulse_width_range,
 	PulseDepth,
 	PulseDuty,
+	PulseMelody,
 	PulsePitch,
 	PulseRate,
 	PulseSharpness,
@@ -38,7 +41,8 @@ export const PulseData = s.strip_object({
 	duty: s.with_default(PulseDuty, DEFAULT_PULSE_DUTY),
 	depth: s.with_default(PulseDepth, DEFAULT_PULSE_DEPTH),
 	sharpness: s.with_default(PulseSharpness, DEFAULT_PULSE_SHARPNESS),
-	waveform: s.with_default(PulseWaveform, DEFAULT_PULSE_WAVEFORM)
+	waveform: s.with_default(PulseWaveform, DEFAULT_PULSE_WAVEFORM),
+	melody: s.with_default(PulseMelody, DEFAULT_PULSE_MELODY)
 });
 export type PulseData = s.Infer<typeof PulseData>;
 
@@ -193,6 +197,22 @@ export class Pulse {
 		if (parsed !== null) this.#voice?.set_waveform(parsed);
 	}
 
+	get melody(): PulseMelody {
+		return this.data.melody;
+	}
+	/**
+	 * Ignores values that aren't a valid `PulseMelody`, like the setter of `rate`.
+	 */
+	set melody(value: PulseMelody) {
+		const parsed = s.parse(PulseMelody, value);
+		if (!parsed.ok || parsed.value === this.data.melody) return;
+		const melody = parsed.value;
+		// a melody is scheduled from the start of a pulse, so the change can't be pushed to the voice
+		this.#replay(() => {
+			this.data = { ...this.data, melody };
+		});
+	}
+
 	/**
 	 * Parses `value` and saves it at `key` if it's valid and changed.
 	 * @returns the parsed value if it was saved, otherwise `null`
@@ -261,6 +281,7 @@ export class Pulse {
 			depth: this.depth,
 			sharpness: this.sharpness,
 			waveform: this.waveform,
+			melody: pulse_sound_plays_melody(this.sound, this.melody),
 			volume: this.#volume
 		});
 	};
