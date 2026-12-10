@@ -8,6 +8,7 @@ export interface FakeParam {
 
 export interface FakeNode {
 	connect: Mock<(destination: unknown) => void>;
+	disconnect: Mock<() => void>;
 }
 
 export interface FakeGain extends FakeNode {
@@ -15,8 +16,9 @@ export interface FakeGain extends FakeNode {
 }
 
 export interface FakeSource extends FakeNode {
-	start: Mock<(time?: number) => void>;
+	start: Mock<(time?: number, offset?: number) => void>;
 	stop: Mock<(time?: number) => void>;
+	onended: (() => void) | null;
 }
 
 export interface FakeOscillator extends FakeSource {
@@ -73,13 +75,19 @@ export const create_fake_pulse_audio = (sample_rate = 48000): FakePulseAudio => 
 		setValueAtTime: vi.fn(),
 		setTargetAtTime: vi.fn()
 	});
-	const create_source = (): FakeSource => ({ connect: vi.fn(), start: vi.fn(), stop: vi.fn() });
+	const create_source = (): FakeSource => ({
+		connect: vi.fn(),
+		disconnect: vi.fn(),
+		start: vi.fn(),
+		stop: vi.fn(),
+		onended: null
+	});
 	const ac = {
 		currentTime: 0,
 		sampleRate: sample_rate,
 		destination: {},
 		createGain: () => {
-			const node: FakeGain = { gain: create_param(), connect: vi.fn() };
+			const node: FakeGain = { gain: create_param(), connect: vi.fn(), disconnect: vi.fn() };
 			gains.push(node);
 			return node;
 		},

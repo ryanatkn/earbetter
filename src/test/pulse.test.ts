@@ -48,6 +48,10 @@ import {
 	PULSE_PITCH_MAX,
 	PULSE_PITCH_MIN,
 	PULSE_TONE_LEVEL,
+	PULSE_SWAP_FADE_LENGTH,
+	PULSE_SWAP_FADE_TIME_CONSTANT,
+	PULSE_LOOP_LOOKAHEAD,
+	to_pulse_train_reference_loudness,
 	PulseDepth,
 	PulseDuty,
 	PulsePitch,
@@ -57,6 +61,14 @@ import {
 	start_pulse
 } from '#lib/pulse.ts';
 import { create_fake_pulse_audio } from './pulse_test_helpers.ts';
+
+/**
+ * When a swap requested at `time` lets the new loop start and stops the old one.
+ */
+const to_swap_times = (time: number, sample_rate = 48000): { start: number; stop: number } => {
+	const start = Math.round((time + PULSE_LOOP_LOOKAHEAD) * sample_rate) / sample_rate;
+	return { start, stop: start + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH };
+};
 
 /**
  * Returns the index of each sample where a pulse begins after silence.
@@ -627,6 +639,22 @@ describe('create_pulse_train_loop', () => {
 		for (let i = 0; i < samples.length; i++) assert_close(samples[i]!, plain[i]! - offset);
 	});
 
+	test('levels to the reference loudness it is given, asking for it only off the default width', () => {
+		const params = { rate: 40, pitch: DEFAULT_PULSE_PITCH, waveform: 'sine' } as const;
+		let calls = 0;
+		const get_reference_loudness = (): number => {
+			calls++;
+			return to_pulse_train_reference_loudness('click', 48000, { ...params, width: 1 });
+		};
+		create_pulse_train_loop('click', 48000, { ...params, width: 1 }, get_reference_loudness);
+		assert.strictEqual(calls, 0);
+		assert.deepEqual(
+			create_pulse_train_loop('click', 48000, { ...params, width: 4 }, get_reference_loudness),
+			create_pulse_train_loop('click', 48000, { ...params, width: 4 })
+		);
+		assert.strictEqual(calls, 1);
+	});
+
 	test('has no constant offset at any width', () => {
 		for (const width of [0.02, 1, 12, 24.9]) {
 			const samples = train_loop('click', 48000, { rate: 40, width });
@@ -712,6 +740,21 @@ describe('start_pulse', () => {
 		assert.deepEqual(output.connect.mock.calls, [[audio.ac.destination]]);
 	});
 
+	test.each([['click'], ['tone'], ['noise'], ['gated_tone']] as const)(
+		'%s disconnects its output once its stop has faded out',
+		(sound) => {
+			const audio = create_fake_pulse_audio(8000);
+			const voice = start_pulse(audio.ac, { sound, rate: 40 });
+			voice.stop();
+			const output = audio.gains[0]!;
+			const ended = [...audio.oscillators, ...audio.buffer_sources].find((n) => n.onended);
+			assert.ok(ended);
+			assert.strictEqual(output.disconnect.mock.calls.length, 0);
+			ended.onended!();
+			assert.strictEqual(output.disconnect.mock.calls.length, 1);
+		}
+	);
+
 	test('click loops a buffer of clicks into the output', () => {
 		const audio = create_fake_pulse_audio(48000);
 		start_pulse(audio.ac, { sound: 'click', rate: 40 });
@@ -722,8 +765,12 @@ describe('start_pulse', () => {
 		assert.ok(source.buffer?.samples);
 		assert.deepEqual(source.buffer.samples, train_loop('click', 48000, { rate: 40 }));
 		assert.strictEqual(source.buffer.sampleRate, 48000);
-		assert.deepEqual(source.connect.mock.calls, [[audio.gains[0]]]);
-		assert.deepEqual(source.start.mock.calls, [[0]]);
+		// through its own fade, which crossfades it with the next loop when it's swapped
+		const [output, fade] = audio.gains;
+		assert.ok(output && fade);
+		assert.deepEqual(source.connect.mock.calls, [[fade]]);
+		assert.deepEqual(fade.connect.mock.calls, [[output]]);
+		assert.deepEqual(source.start.mock.calls, [[to_swap_times(0).start, 0]]);
 	});
 
 	test('click swaps its buffer when the rate changes', () => {
@@ -733,10 +780,62 @@ describe('start_pulse', () => {
 		voice.set_rate(20);
 		assert.strictEqual(audio.buffer_sources.length, 2);
 		const [first, second] = audio.buffer_sources as [any, any];
-		assert.deepEqual(first.stop.mock.calls, [[3]]);
-		assert.deepEqual(second.start.mock.calls, [[3]]);
+		const times = to_swap_times(3);
+		assert.deepEqual(first.stop.mock.calls, [[times.stop]]);
+		assert.strictEqual(second.start.mock.calls[0]![0], times.start);
 		assert.deepEqual(second.buffer.samples, train_loop('click', 48000, { rate: 20 }));
 		assert.strictEqual(second.stop.mock.calls.length, 0);
+	});
+
+	test('a swap starts the new loop at the same point in its pulse', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40 });
+		audio.set_time(3.01);
+		voice.set_rate(20);
+		// the first loop of 40 pulses is a second long and started at 0.02s,
+		// so at 3.03s it's 0.01s in, 0.4 of a pulse
+		assert.closeTo(audio.buffer_sources[1]!.start.mock.calls[0]![1]!, 0.4 / 20, 1e-9);
+		audio.set_time(3.5);
+		voice.set_rate(40);
+		// the second started 0.02s in at 3.03s, so at 3.52s it's 0.51s into its 20 pulses
+		assert.closeTo(audio.buffer_sources[2]!.start.mock.calls[0]![1]!, ((0.51 * 20) % 1) / 40, 1e-9);
+	});
+
+	test('a swap schedules further ahead for a context with big buffers', () => {
+		const audio = create_fake_pulse_audio(48000);
+		(audio.ac as { baseLatency: number }).baseLatency = 0.05;
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40 });
+		assert.strictEqual(audio.buffer_sources[0]!.start.mock.calls[0]![0], 0.1);
+		audio.set_time(1);
+		voice.set_rate(20);
+		assert.strictEqual(audio.buffer_sources[1]!.start.mock.calls[0]![0], 1.1);
+	});
+
+	test('a swap disconnects the old loop once it has faded out', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40 });
+		voice.set_rate(20);
+		const old_fade = audio.gains[1]!;
+		assert.strictEqual(old_fade.disconnect.mock.calls.length, 0);
+		audio.buffer_sources[0]!.onended!();
+		assert.strictEqual(old_fade.disconnect.mock.calls.length, 1);
+	});
+
+	test('a swap crossfades from the old loop to the new one', () => {
+		const audio = create_fake_pulse_audio(48000);
+		const voice = start_pulse(audio.ac, { sound: 'click', rate: 40 });
+		audio.set_time(1);
+		voice.set_width(2);
+		const [, old_fade, new_fade] = audio.gains;
+		assert.ok(old_fade && new_fade);
+		const { start } = to_swap_times(1);
+		assert.deepEqual(old_fade.gain.setTargetAtTime.mock.calls, [
+			[0, start, PULSE_SWAP_FADE_TIME_CONSTANT]
+		]);
+		assert.deepEqual(new_fade.gain.setValueAtTime.mock.calls, [[0, start]]);
+		assert.deepEqual(new_fade.gain.setTargetAtTime.mock.calls, [
+			[1, start, PULSE_SWAP_FADE_TIME_CONSTANT]
+		]);
 	});
 
 	test('tone modulates the loudness of a carrier at the rate', () => {
@@ -830,10 +929,10 @@ describe('start_pulse', () => {
 		voice.set_rate(20);
 		assert.strictEqual(audio.buffer_sources.length, 3);
 		const [first, second, third] = audio.buffer_sources as [any, any, any];
-		assert.deepEqual(first.stop.mock.calls, [[1]]);
-		assert.deepEqual(second.start.mock.calls, [[1]]);
+		assert.deepEqual(first.stop.mock.calls, [[to_swap_times(1).stop]]);
+		assert.strictEqual(second.start.mock.calls[0]![0], to_swap_times(1).start);
 		assert.deepEqual(second.buffer.samples, train_loop('pip', 48000, { rate: 40, pitch: 57 }));
-		assert.deepEqual(second.stop.mock.calls, [[2]]);
+		assert.deepEqual(second.stop.mock.calls, [[to_swap_times(2).stop]]);
 		assert.deepEqual(third.buffer.samples, train_loop('pip', 48000, { rate: 20, pitch: 57 }));
 	});
 
@@ -859,7 +958,9 @@ describe('start_pulse', () => {
 		assert.deepEqual(envelope.connect.mock.calls, [[output]]);
 		const gate = audio.buffer_sources[0]!;
 		assert.ok(gate.loop);
-		assert.deepEqual(gate.connect.mock.calls, [[swing]]);
+		const fade = audio.gains[4]!;
+		assert.deepEqual(gate.connect.mock.calls, [[fade]]);
+		assert.deepEqual(fade.connect.mock.calls, [[swing]]);
 		assert.deepEqual(
 			gate.buffer!.samples,
 			create_pulse_train_samples(
@@ -878,7 +979,7 @@ describe('start_pulse', () => {
 		voice.set_pitch(81);
 		assert.strictEqual(audio.oscillators.length, 1);
 		assert.strictEqual(audio.buffer_sources.length, 2);
-		assert.deepEqual(audio.buffer_sources[0]!.stop.mock.calls, [[1]]);
+		assert.deepEqual(audio.buffer_sources[0]!.stop.mock.calls, [[to_swap_times(1).stop]]);
 		assert.deepEqual(
 			audio.buffer_sources[1]!.buffer!.samples,
 			create_pulse_train_samples(48000, 10, create_pulse_gate_shape(48000, 10))
@@ -937,7 +1038,7 @@ describe('start_pulse', () => {
 		audio.set_time(1);
 		voice.set_width(0.5);
 		assert.strictEqual(audio.buffer_sources.length, 2);
-		assert.deepEqual(audio.buffer_sources[0]!.stop.mock.calls, [[1]]);
+		assert.deepEqual(audio.buffer_sources[0]!.stop.mock.calls, [[to_swap_times(1).stop]]);
 		assert.deepEqual(
 			audio.buffer_sources[1]!.buffer!.samples,
 			train_loop('click', 48000, { rate: 40, width: 0.5 })
@@ -981,7 +1082,8 @@ describe('start_pulse', () => {
 		voice.set_depth(0.5);
 		voice.set_waveform('square');
 		assert.strictEqual(audio.buffer_sources.length, 1);
-		assert.strictEqual(audio.gains.length, 1);
+		// the output and the loop's fade
+		assert.strictEqual(audio.gains.length, 2);
 	});
 
 	test('tone swells by the depth and glides when it changes', () => {

@@ -3,13 +3,15 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 
-	import { audio_context_context } from '#lib/audio_context.ts';
+	import { audio_context_context, create_audio_context } from '#lib/audio_context.ts';
 	import {
+		PULSE_STOP_DURATION,
 		pulse_sound_has_depth,
 		pulse_sound_has_sharpness,
 		pulse_sound_is_pitched
 	} from '#lib/pulse.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
+	import PulseAudioReadout from '#lib/PulseAudioReadout.svelte';
 	import PulseDepthControl from '#lib/PulseDepthControl.svelte';
 	import PulsePitchControl from '#lib/PulsePitchControl.svelte';
 	import PulseRateControl from '#lib/PulseRateControl.svelte';
@@ -25,7 +27,30 @@
 
 	const app = app_context.get();
 
-	const pulse = new Pulse(audio_context_context.get());
+	const get_shared_audio_context = audio_context_context.get();
+
+	/**
+	 * Extra seconds before closing the context, for timer and clock jitter.
+	 */
+	const CLOSE_MARGIN = 0.1;
+
+	// The pulse gets its own context because it plays for minutes with nothing to respond to,
+	// so it trades the shared context's low latency for bigger buffers,
+	// which run dry far less often on a busy or weak device, heard as skips.
+	// Created on the first play, during the click like every first touch of a context,
+	// and state for the readout, which reports on it.
+	let audio_context: AudioContext | null = $state.raw(null);
+	let shared_suspended = false;
+
+	const pulse = new Pulse(() => {
+		if (audio_context) return audio_context;
+		audio_context = create_audio_context({ latencyHint: 'playback' });
+		// idle but running, the shared context would keep rendering silence beside the pulse,
+		// and nothing on this page plays through it
+		void get_shared_audio_context().suspend();
+		shared_suspended = true;
+		return audio_context;
+	});
 
 	// a genuine effect: the volume is the app's and changes from places this page doesn't see,
 	// like the main menu and other tabs, and the playing sound is external to Svelte
@@ -33,8 +58,18 @@
 		pulse.volume = app.volume;
 	});
 
-	// the pulse belongs to this page, so it stops when navigating away
-	onDestroy(pulse.stop);
+	// the pulse belongs to this page, so it stops when navigating away,
+	// and its context closes once the stop has faded out
+	onDestroy(() => {
+		pulse.stop();
+		if (shared_suspended) void get_shared_audio_context().resume();
+		const ac = audio_context;
+		if (!ac) return;
+		// the fade has to reach the speaker before closing cuts it,
+		// and the big buffers this context asked for delay it on the way there
+		const latency = (ac.baseLatency || 0) + (ac.outputLatency || 0);
+		setTimeout(() => void ac.close(), (PULSE_STOP_DURATION + latency + CLOSE_MARGIN) * 1000);
+	});
 </script>
 
 <svelte:head>
@@ -52,6 +87,7 @@
 	<form class="width_atmost_sm panel p_md">
 		<fieldset>
 			<PulseRateControl bind:rate={pulse.rate} />
+			<VolumeControl bind:volume={app.volume} />
 			<PulseWidthControl
 				sound={pulse.sound}
 				bind:width={pulse.width}
@@ -69,10 +105,10 @@
 				disabled={!pulse_sound_is_pitched(pulse.sound)}
 			/>
 			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pulse_sound_is_pitched(pulse.sound)} />
-			<VolumeControl bind:volume={app.volume} />
 		</fieldset>
 		<button type="button" onclick={pulse.reset}>reset</button>
 	</form>
+	<PulseAudioReadout {audio_context} playing={pulse.playing} />
 	<Footer />
 </main>
 

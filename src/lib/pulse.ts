@@ -562,6 +562,58 @@ const to_waveform_value = (waveform: PulseWaveform, phase: number, harmonics: nu
 };
 
 /**
+ * How many points of one cycle a waveform table holds per harmonic,
+ * so interpolating between them is off by about 2% of the highest harmonic and far less of the rest.
+ */
+const WAVEFORM_TABLE_POINTS_PER_HARMONIC = 16;
+
+const WAVEFORM_TABLE_LENGTH_MIN = 1024;
+
+/**
+ * The last table made by `to_waveform_table`, kept because a width slider renders pip after pip
+ * with the same pitch and waveform, and a table at a low pitch costs tens of milliseconds.
+ */
+let last_waveform_table: {
+	waveform: PulseWaveform;
+	harmonics: number;
+	values: Float64Array;
+} | null = null;
+
+/**
+ * One cycle of `waveform` from `to_waveform_value`, for reading at any phase with `to_table_value`,
+ * because summing every harmonic at every sample of a long pip at a low pitch is slow.
+ * The last point repeats the first, so reading never wraps.
+ */
+const to_waveform_table = (waveform: PulseWaveform, harmonics: number): Float64Array => {
+	const last = last_waveform_table;
+	if (last?.waveform === waveform && last.harmonics === harmonics) return last.values;
+	const length = Math.max(
+		WAVEFORM_TABLE_LENGTH_MIN,
+		harmonics * WAVEFORM_TABLE_POINTS_PER_HARMONIC
+	);
+	const values = new Float64Array(length + 1);
+	for (let i = 0; i < length; i++) {
+		values[i] = to_waveform_value(waveform, (2 * Math.PI * i) / length, harmonics);
+	}
+	values[length] = values[0]!;
+	last_waveform_table = { waveform, harmonics, values };
+	return values;
+};
+
+/**
+ * Reads `table` at `phase`, interpolating between its points.
+ * @param table - see `to_waveform_table`
+ * @param phase - in radians
+ */
+const to_table_value = (table: Float64Array, phase: number): number => {
+	const length = table.length - 1;
+	const cycles = phase / (2 * Math.PI);
+	const position = (cycles - Math.floor(cycles)) * length;
+	const i = Math.min(Math.floor(position), length - 1);
+	return table[i]! + (table[i + 1]! - table[i]!) * (position - i);
+};
+
+/**
  * Creates the shape of one `pip`, a burst of a tone that eases in and out.
  * Every pip centers on a crest of the wave, so the pips of a train are identical,
  * and a pip narrower than a cycle is a bump like a `soft_click`
@@ -582,12 +634,15 @@ export const create_pulse_pip_shape = (
 	const shape = new Float32Array(to_shape_length(sample_rate, duration));
 	const harmonics = Math.max(1, Math.floor(sample_rate / 2 / frequency));
 	const level = PULSE_WAVEFORM_LEVELS[waveform];
+	// a sine is cheaper to compute exactly than to read from a table
+	const table = waveform === 'sine' ? null : to_waveform_table(waveform, harmonics);
 	let peak = 0;
 	// the middle of the window, where the wave is at its crest, a quarter cycle into a sine
 	const middle = (shape.length - 1) / 2;
 	for (let i = 0; i < shape.length; i++) {
 		const phase = (2 * Math.PI * frequency * (i - middle)) / sample_rate + Math.PI / 2;
-		const v = to_hann(i, shape.length) * level * to_waveform_value(waveform, phase, harmonics);
+		const wave = table ? to_table_value(table, phase) : Math.sin(phase);
+		const v = to_hann(i, shape.length) * level * wave;
 		shape[i] = v;
 		peak = Math.max(peak, Math.abs(v));
 	}
@@ -763,6 +818,12 @@ export interface PulseVoiceOptions {
 }
 
 /**
+ * How long a pulse takes to fade out after its `stop`, in seconds.
+ * Five time constants leave under 1% of the gain, so cutting the sound then is inaudible.
+ */
+export const PULSE_STOP_DURATION = SMOOTH_GAIN_TIME_CONSTANT * 5;
+
+/**
  * Starts a continuous pulse that plays until its `stop` is called.
  *
  * Everything is scheduled on the audio clock and no timers are involved,
@@ -836,8 +897,9 @@ export const start_pulse = (ac: AudioContext, options: PulseVoiceOptions): Pulse
 			stopped = true;
 			const time = ac.currentTime;
 			output.gain.setTargetAtTime(0, time, SMOOTH_GAIN_TIME_CONSTANT);
-			// five time constants leave under 1% of the gain, so cutting the source is inaudible
-			source.stop(time + SMOOTH_GAIN_TIME_CONSTANT * 5);
+			const ended = source.stop(time + PULSE_STOP_DURATION);
+			// lets the stopped graph go, instead of leaving it attached to the destination
+			ended.onended = () => output.disconnect();
 		}
 	};
 };
@@ -854,15 +916,25 @@ type PulseSource = Pick<
 > & {
 	/**
 	 * @param time - when to stop on the audio clock, in seconds
+	 * @returns the node whose end is the end of the sound
 	 */
-	stop: (time: number) => void;
+	stop: (time: number) => AudioScheduledSourceNode;
 };
 
+const stop_node = <T extends AudioScheduledSourceNode>(node: T, time: number): T => {
+	node.stop(time);
+	return node;
+};
+
+/**
+ * @param offset - where in the loop to start, in seconds
+ */
 const start_loop = (
 	ac: AudioContext,
 	destination: AudioNode,
 	samples: Float32Array<ArrayBuffer>,
-	time: number
+	time: number,
+	offset = 0
 ): AudioBufferSourceNode => {
 	const buffer = ac.createBuffer(1, samples.length, ac.sampleRate);
 	buffer.copyToChannel(samples, 0);
@@ -870,35 +942,126 @@ const start_loop = (
 	node.buffer = buffer;
 	node.loop = true;
 	node.connect(destination);
-	node.start(time);
+	node.start(time, offset);
 	return node;
 };
+
+/**
+ * The least a loop is scheduled ahead of the audio clock, in seconds,
+ * so it starts at the moment its phase was computed for,
+ * instead of late by however long the message takes to reach the audio thread.
+ * See `to_pulse_loop_lookahead`.
+ */
+export const PULSE_LOOP_LOOKAHEAD = 0.02;
+
+/**
+ * How far ahead of the audio clock a loop is scheduled, in seconds: at least `PULSE_LOOP_LOOKAHEAD`,
+ * and more for a context with big buffers, because some browsers advance `currentTime`
+ * a whole buffer at a time, so it can trail what's already been rendered by that much.
+ * `baseLatency` is missing in some browsers.
+ */
+export const to_pulse_loop_lookahead = (ac: AudioContext): number =>
+	Math.max(PULSE_LOOP_LOOKAHEAD, 2 * (ac.baseLatency || 0));
+
+/**
+ * Rounds `time` to the nearest sample, so a loop starts on a sample
+ * instead of being interpolated between samples for as long as it plays, which dulls clicks.
+ */
+const to_sample_time = (time: number, sample_rate: number): number =>
+	Math.round(time * sample_rate) / sample_rate;
+
+/**
+ * The time constant of the crossfade between swapped loops, in seconds.
+ * The old loop fades out as the new one fades in with the same time constant,
+ * so their gains always sum to one, and the loops are in phase so nothing doubles or cancels.
+ */
+export const PULSE_SWAP_FADE_TIME_CONSTANT = 0.002;
+
+/**
+ * How many fade time constants the old loop plays after a swap, leaving under 0.1% of it.
+ */
+export const PULSE_SWAP_FADE_LENGTH = 8;
+
+/**
+ * The samples of a loop with the rate its pulses repeat at,
+ * which a swap uses to start the next loop at the same point in its pulse.
+ */
+interface PulseLoop {
+	samples: Float32Array<ArrayBuffer>;
+	rate: PulseRate;
+}
 
 interface SwappableLoop {
 	/**
 	 * Renders again and swaps in the new loop, for when what `render` reads has changed.
 	 */
 	swap: () => void;
-	stop: (time: number) => void;
+	stop: (time: number) => AudioScheduledSourceNode;
+}
+
+interface PlayingLoop {
+	node: AudioBufferSourceNode;
+	fade: GainNode;
+	rate: PulseRate;
+	/**
+	 * The length of the loop in seconds.
+	 */
+	duration: number;
+	/**
+	 * When the loop started on the audio clock, in seconds.
+	 */
+	time: number;
+	/**
+	 * Where in the loop it started, in seconds.
+	 */
+	offset: number;
 }
 
 /**
  * Loops what `render` returns. The rate of a loop is baked into its samples,
  * so changing it means rendering a new loop and swapping it in.
+ *
+ * A swap renders before it touches the playing loop, so the old one plays on while it renders,
+ * then crossfades to the new one starting at the same point in its pulse,
+ * so the rhythm continues through the swap without a gap, a doubled pulse, or a click.
  */
 const start_swappable_loop = (
 	ac: AudioContext,
 	destination: AudioNode,
-	render: () => Float32Array<ArrayBuffer>
+	render: () => PulseLoop
 ): SwappableLoop => {
-	let node = start_loop(ac, destination, render(), ac.currentTime);
+	const play = (loop: PulseLoop, time: number, offset: number): PlayingLoop => {
+		const fade = ac.createGain();
+		fade.connect(destination);
+		return {
+			node: start_loop(ac, fade, loop.samples, time, offset),
+			fade,
+			rate: loop.rate,
+			duration: loop.samples.length / ac.sampleRate,
+			time,
+			offset
+		};
+	};
+	const to_start_time = (): number =>
+		to_sample_time(ac.currentTime + to_pulse_loop_lookahead(ac), ac.sampleRate);
+	let playing = play(render(), to_start_time(), 0);
 	return {
 		swap: () => {
-			const time = ac.currentTime;
-			node.stop(time);
-			node = start_loop(ac, destination, render(), time);
+			const loop = render();
+			// read after rendering, so the time doesn't fall behind the clock while it renders
+			const time = to_start_time();
+			const previous = playing;
+			const position = (previous.offset + time - previous.time) % previous.duration;
+			const phase = (position * previous.rate) % 1;
+			playing = play(loop, time, to_sample_time(phase / loop.rate, ac.sampleRate));
+			playing.fade.gain.setValueAtTime(0, time);
+			playing.fade.gain.setTargetAtTime(1, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+			// glides from wherever it is, so a loop swapped out while still fading in doesn't jump
+			previous.fade.gain.setTargetAtTime(0, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+			previous.node.stop(time + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH);
+			previous.node.onended = () => previous.fade.disconnect();
 		},
-		stop: (time) => node.stop(time)
+		stop: (time) => stop_node(playing.node, time)
 	};
 };
 
@@ -1013,31 +1176,46 @@ export const to_pulse_loudness = (samples: Float32Array, sample_rate: number): n
  * @param sound
  * @param sample_rate - the sample rate of the `AudioContext` that plays the loop
  * @param params
+ * @param get_reference_loudness - the loudness at the default width,
+ * see `to_pulse_train_reference_loudness`, called only when the width differs from it,
+ * so a playing train can cache it across width changes
  * @returns the samples of one channel, to be played looping
  */
 export const create_pulse_train_loop = (
 	sound: PulseTrainSound,
 	sample_rate: number,
-	params: PulseTrainParams
+	params: PulseTrainParams,
+	get_reference_loudness: () => number = () =>
+		to_pulse_train_reference_loudness(sound, sample_rate, params)
 ): Float32Array<ArrayBuffer> => {
 	const samples = create_offset_free_train(sound, sample_rate, params);
-	const default_width = DEFAULT_PULSE_WIDTHS[sound];
-	if (params.width === default_width) return samples;
-	const reference = create_offset_free_train(sound, sample_rate, {
-		...params,
-		width: default_width
-	});
+	if (params.width === DEFAULT_PULSE_WIDTHS[sound]) return samples;
 	const loudness = to_pulse_loudness(samples, sample_rate);
 	const level =
 		loudness > 0
-			? Math.min(
-					PULSE_WIDTH_LEVEL_MAX,
-					Math.sqrt(to_pulse_loudness(reference, sample_rate) / loudness)
-				)
+			? Math.min(PULSE_WIDTH_LEVEL_MAX, Math.sqrt(get_reference_loudness() / loudness))
 			: 1;
 	for (let i = 0; i < samples.length; i++) samples[i]! *= level;
 	return samples;
 };
+
+/**
+ * The loudness of a train sound at its width in `DEFAULT_PULSE_WIDTHS`,
+ * which `create_pulse_train_loop` levels every width to.
+ * It ignores `params.width`, so it changes only with the rate, pitch, and waveform.
+ * @param sound
+ * @param sample_rate
+ * @param params
+ */
+export const to_pulse_train_reference_loudness = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	params: PulseTrainParams
+): number =>
+	to_pulse_loudness(
+		create_offset_free_train(sound, sample_rate, { ...params, width: DEFAULT_PULSE_WIDTHS[sound] }),
+		sample_rate
+	);
 
 const create_offset_free_train = (
 	sound: PulseTrainSound,
@@ -1063,9 +1241,22 @@ const start_train_source = (
 	initial_params: PulseTrainParams
 ): PulseSource => {
 	let params = initial_params;
-	const loop = start_swappable_loop(ac, output, () =>
-		create_pulse_train_loop(sound, ac.sampleRate, params)
-	);
+	// the reference loudness outlives width changes, which are what a width slider sends
+	let reference: { key: string; loudness: number } | null = null;
+	const get_reference_loudness = (): number => {
+		const key = `${params.rate} ${params.pitch} ${params.waveform}`;
+		if (reference?.key !== key) {
+			reference = {
+				key,
+				loudness: to_pulse_train_reference_loudness(sound, ac.sampleRate, params)
+			};
+		}
+		return reference.loudness;
+	};
+	const loop = start_swappable_loop(ac, output, () => ({
+		samples: create_pulse_train_loop(sound, ac.sampleRate, params, get_reference_loudness),
+		rate: params.rate
+	}));
 	const update = (changes: Partial<PulseTrainParams>, affects_sound = true): void => {
 		params = { ...params, ...changes };
 		if (affects_sound) loop.swap();
@@ -1130,8 +1321,8 @@ const start_modulated_source = (
 		set_sharpness: modulator.set_sharpness,
 		set_waveform: carrier.set_waveform,
 		stop: (time) => {
-			carrier.stop(time);
 			modulator.stop(time);
+			return carrier.stop(time);
 		}
 	};
 };
@@ -1174,7 +1365,7 @@ const start_tone_carrier = (
 				SMOOTH_GAIN_TIME_CONSTANT
 			);
 		},
-		stop: (time) => oscillator.stop(time)
+		stop: (time) => stop_node(oscillator, time)
 	};
 };
 
@@ -1193,7 +1384,7 @@ const start_noise_carrier = (
 		// noise has no pitch
 		set_pitch: noop,
 		set_waveform: noop,
-		stop: (time) => node.stop(time)
+		stop: (time) => stop_node(node, time)
 	};
 };
 
@@ -1274,7 +1465,7 @@ const start_swell_modulator = (
 			set_wave();
 			update_level(true);
 		},
-		stop: (time) => oscillator.stop(time)
+		stop: (time) => stop_node(oscillator, time)
 	};
 };
 
@@ -1347,13 +1538,14 @@ const start_gate_modulator = (
 	};
 	update_level(false);
 	swing.connect(gain);
-	const loop = start_swappable_loop(ac, swing, () =>
-		create_pulse_train_samples(
+	const loop = start_swappable_loop(ac, swing, () => ({
+		samples: create_pulse_train_samples(
 			ac.sampleRate,
 			rate,
 			create_pulse_gate_shape(ac.sampleRate, rate, duty)
-		)
-	);
+		),
+		rate
+	}));
 	return {
 		set_rate: (value) => {
 			rate = value;

@@ -19,10 +19,9 @@ export const audio_context_context = create_context((): GetAudioContext => {
  * This should be called during a user input action like a click,
  * or it needs `resume` called for some browsers.
  */
-export const create_audio_context = (): AudioContext => {
+export const create_audio_context = (options?: AudioContextOptions): AudioContext => {
 	if (!BROWSER) return new AudioContextStub() as any;
-	const ac = new AudioContext();
-	return ac;
+	return new AudioContext(options);
 };
 
 // TODO maybe this isn't the best way to do this
