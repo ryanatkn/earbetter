@@ -22,6 +22,7 @@ import {
 	PulseSharpness,
 	PulseSound,
 	PulseWidth,
+	to_pulse_option_label,
 	to_pulse_width_position,
 	to_pulse_width_range
 } from '#lib/pulse.ts';
@@ -77,6 +78,11 @@ test('pulse_sound_has_depth is true for the sounds that modulate a carrier', () 
 		pulse_sounds.filter((sound) => pulse_sound_has_depth(sound)),
 		['tone', 'gated_tone', 'noise']
 	);
+});
+
+test('to_pulse_option_label spaces out underscores', () => {
+	assert.strictEqual(to_pulse_option_label('soft_click'), 'soft click');
+	assert.strictEqual(to_pulse_option_label('sine'), 'sine');
 });
 
 test('PulseWidth keeps four significant digits at every size', () => {

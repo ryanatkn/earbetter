@@ -61,6 +61,13 @@ button.big {
 	padding: var(--space_md) var(--space_xl3);
 }
 
+/* the narrow number inputs beside a slider, and readouts in their place */
+.small_input {
+	width: 75px;
+	min-width: 75px;
+	max-width: 75px;
+}
+
 code {
 	background-color: var(--lighten_20);
 }

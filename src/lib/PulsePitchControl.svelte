@@ -10,14 +10,13 @@
 		disabled?: boolean;
 	}
 
-	// TODO @many event callback or $bindable
 	let { pitch = $bindable(), disabled = false }: Props = $props();
 </script>
 
 <label class="text-align:center" class:disabled>
 	<div class="title">pitch</div>
 	<div class="row">
-		<div class="note" title="{Math.round(midi_to_freq(pitch))} Hz">{midi_names[pitch]}</div>
+		<div class="small_input" title="{Math.round(midi_to_freq(pitch))} Hz">{midi_names[pitch]}</div>
 		<input
 			type="range"
 			bind:value={pitch}
@@ -28,11 +27,3 @@
 		/>
 	</div>
 </label>
-
-<style>
-	/* TODO @many same width as the number inputs of `VolumeControl`, extract or use a token */
-	.note {
-		width: 75px;
-		min-width: 75px;
-	}
-</style>

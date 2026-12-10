@@ -170,6 +170,9 @@ export class Pulse {
 	get waveform(): PulseWaveform {
 		return this.data.waveform;
 	}
+	/**
+	 * Ignores values that aren't a valid `PulseWaveform`, like the setter of `rate`.
+	 */
 	set waveform(value: PulseWaveform) {
 		const parsed = this.#assign('waveform', PulseWaveform, value);
 		if (parsed !== null) this.#voice?.set_waveform(parsed);

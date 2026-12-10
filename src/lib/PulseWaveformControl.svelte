@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { pulse_waveforms, type PulseWaveform } from './pulse.ts';
+	import { to_pulse_option_label, pulse_waveforms, type PulseWaveform } from './pulse.ts';
 
 	interface Props {
 		waveform: PulseWaveform;
@@ -9,7 +9,6 @@
 		disabled?: boolean;
 	}
 
-	// TODO @many event callback or $bindable
 	let { waveform = $bindable(), disabled = false }: Props = $props();
 </script>
 
@@ -17,7 +16,7 @@
 	<div class="title">waveform</div>
 	<select bind:value={waveform} {disabled}>
 		{#each pulse_waveforms as v (v)}
-			<option value={v}>{v}</option>
+			<option value={v}>{to_pulse_option_label(v)}</option>
 		{/each}
 	</select>
 </label>

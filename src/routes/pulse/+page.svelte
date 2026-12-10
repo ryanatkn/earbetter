@@ -11,11 +11,10 @@
 	} from '#lib/pulse.ts';
 	import { PULSE_STOP_DURATION } from '#lib/pulse_audio.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
+	import PercentControl from '#lib/PercentControl.svelte';
 	import PulseAudioReadout from '#lib/PulseAudioReadout.svelte';
-	import PulseDepthControl from '#lib/PulseDepthControl.svelte';
 	import PulsePitchControl from '#lib/PulsePitchControl.svelte';
 	import PulseRateControl from '#lib/PulseRateControl.svelte';
-	import PulseSharpnessControl from '#lib/PulseSharpnessControl.svelte';
 	import PulseSoundControl from '#lib/PulseSoundControl.svelte';
 	import PulseWaveformControl from '#lib/PulseWaveformControl.svelte';
 	import PulseWidthControl from '#lib/PulseWidthControl.svelte';
@@ -88,16 +87,23 @@
 		<fieldset>
 			<PulseRateControl bind:rate={pulse.rate} />
 			<VolumeControl bind:volume={app.volume} />
+			<PulseSoundControl bind:sound={pulse.sound} />
 			<PulseWidthControl
 				sound={pulse.sound}
 				bind:width={pulse.width}
 				range={pulse.width_range}
 				bind:duty={pulse.duty}
 			/>
-			<PulseSoundControl bind:sound={pulse.sound} />
-			<PulseDepthControl bind:depth={pulse.depth} disabled={!pulse_sound_has_depth(pulse.sound)} />
-			<PulseSharpnessControl
-				bind:sharpness={pulse.sharpness}
+			<PercentControl
+				bind:value={pulse.depth}
+				label="depth"
+				title="how far the loudness dips each pulse"
+				disabled={!pulse_sound_has_depth(pulse.sound)}
+			/>
+			<PercentControl
+				bind:value={pulse.sharpness}
+				label="sharpness"
+				title="how narrow each swell of loudness is"
 				disabled={!pulse_sound_has_sharpness(pulse.sound)}
 			/>
 			<PulseWaveformControl

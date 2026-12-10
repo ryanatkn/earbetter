@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { clamp, round } from '@fuzdev/fuz_util/maths.ts';
+	import { clamp } from '@fuzdev/fuz_util/maths.ts';
 
+	import PercentControl from './PercentControl.svelte';
 	import {
 		PULSE_DUTY_MAX,
 		PULSE_DUTY_MIN,
@@ -33,7 +34,6 @@
 		duty: PulseDuty;
 	}
 
-	// TODO @many event callback or $bindable
 	let { sound, width = $bindable(), range, duty = $bindable() }: Props = $props();
 
 	const gated = $derived(sound === 'gated_tone');
@@ -48,30 +48,21 @@
 	const shown_width = $derived(width === null ? null : clamp(width, min, max));
 </script>
 
-<label class="text-align:center" class:disabled>
-	{#if gated}
-		<div class="title" title="the share of each pulse the tone is on">width (%)</div>
-		<div class="row">
-			<input
-				type="number"
-				bind:value={() => round(duty * 100, 0), (v) => (duty = v / 100)}
-				step={1}
-				min={PULSE_DUTY_MIN * 100}
-				max={PULSE_DUTY_MAX * 100}
-			/>
-			<input
-				type="range"
-				bind:value={() => round(duty * 100, 0), (v) => (duty = v / 100)}
-				step={1}
-				min={PULSE_DUTY_MIN * 100}
-				max={PULSE_DUTY_MAX * 100}
-			/>
-		</div>
-	{:else}
+{#if gated}
+	<PercentControl
+		bind:value={duty}
+		label="width"
+		title="the share of each pulse the tone is on"
+		min={PULSE_DUTY_MIN}
+		max={PULSE_DUTY_MAX}
+	/>
+{:else}
+	<label class="text-align:center" class:disabled>
 		<div class="title" title="the length of each pulse">width (ms)</div>
 		<div class="row">
 			<input
 				type="number"
+				class="small_input"
 				bind:value={() => shown_width, (v) => (width = v)}
 				step="any"
 				{min}
@@ -90,13 +81,5 @@
 				{disabled}
 			/>
 		</div>
-	{/if}
-</label>
-
-<style>
-	/* TODO @many same as `VolumeControl`, extract or use a token */
-	input[type='number'] {
-		width: 75px;
-		max-width: 75px;
-	}
-</style>
+	</label>
+{/if}

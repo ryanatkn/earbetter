@@ -1,11 +1,10 @@
 <script lang="ts">
-	import { pulse_sounds, type PulseSound } from './pulse.ts';
+	import { to_pulse_option_label, pulse_sounds, type PulseSound } from './pulse.ts';
 
 	interface Props {
 		sound: PulseSound;
 	}
 
-	// TODO @many event callback or $bindable
 	let { sound = $bindable() }: Props = $props();
 </script>
 
@@ -13,7 +12,7 @@
 	<div class="title">sound</div>
 	<select bind:value={sound}>
 		{#each pulse_sounds as v (v)}
-			<option value={v}>{v.replaceAll('_', ' ')}</option>
+			<option value={v}>{to_pulse_option_label(v)}</option>
 		{/each}
 	</select>
 </label>

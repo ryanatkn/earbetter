@@ -346,11 +346,6 @@
 		flex-direction: column;
 	}
 
-	.small_input {
-		width: 75px;
-		min-width: 75px;
-	}
-
 	button:not(:last-child) {
 		margin-bottom: var(--space_md);
 	}
