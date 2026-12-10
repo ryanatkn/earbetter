@@ -7,7 +7,7 @@
   "logo": "logo.svg",
   "logo_alt": "two beamed musical notes with ears",
   "public": true,
-  "license": "Unlicense",
+  "license": "0BSD",
   "homepage": "https://earbetter.ryanatkn.com/",
   "author": {
     "name": "Ryan Atkinson",

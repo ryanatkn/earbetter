@@ -136,4 +136,4 @@ she's a designer and currently looking for work
 
 ## License [🐦](https://wikipedia.org/wiki/Free_and_open-source_software)
 
-public domain ⚘ [The Unlicense](license)
+[0BSD](LICENSE)
