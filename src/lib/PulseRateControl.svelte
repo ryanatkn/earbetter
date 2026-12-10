@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PULSE_RATE_MAX, PULSE_RATE_MIN, type PulseRate } from './pulse.ts';
+	import { PULSE_RATE_MAX, PULSE_RATE_MIN, PULSE_RATE_PRESETS, type PulseRate } from './pulse.ts';
 
 	interface Props {
 		rate: PulseRate;
@@ -29,3 +29,29 @@
 		/>
 	</div>
 </label>
+<!-- outside the label, which can hold only one control -->
+<!-- 7 wide, so the rows run 30-36, 37-43, and 44-50, with 40 in the middle -->
+<div class="presets mb_lg">
+	{#each PULSE_RATE_PRESETS as preset (preset)}
+		<button
+			type="button"
+			class="sized_sm plain"
+			class:selected={rate === preset}
+			onclick={() => (rate = preset)}
+		>
+			{preset}
+		</button>
+	{/each}
+</div>
+
+<style>
+	.presets {
+		display: grid;
+		grid-template-columns: repeat(7, 1fr);
+		gap: var(--space_xs);
+	}
+	.presets button {
+		min-width: 0;
+		padding: 0;
+	}
+</style>

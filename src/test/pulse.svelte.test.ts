@@ -344,3 +344,51 @@ test('reset while playing keeps playing with the defaults', () => {
 	assert.strictEqual(audio.oscillators[0]!.stop.mock.calls.length, 1);
 	assert.strictEqual(audio.buffer_sources.length, 1); // restarted as the default click
 });
+
+test('restore brings back the settings from before the reset', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.sound = 'tone';
+	const before = pulse.toJSON();
+	assert.ok(!pulse.restorable);
+	pulse.reset();
+	assert.ok(pulse.restorable);
+	pulse.restore();
+	assert.ok(!pulse.restorable);
+	assert.deepEqual(pulse.toJSON(), before);
+	assert.deepEqual(read_stored(), before);
+});
+
+test('changing a setting after a reset drops what it could restore', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.reset();
+	pulse.depth = 0.5;
+	assert.ok(!pulse.restorable);
+	pulse.restore();
+	assert.strictEqual(pulse.rate, DEFAULT_PULSE_RATE);
+	assert.strictEqual(pulse.depth, 0.5);
+});
+
+test('a change that sets a setting to its current value keeps the restore', () => {
+	const pulse = create_pulse();
+	pulse.rate = 10;
+	pulse.reset();
+	pulse.rate = DEFAULT_PULSE_RATE;
+	pulse.sound = DEFAULT_PULSE_SOUND;
+	assert.ok(pulse.restorable);
+});
+
+test('restore while playing keeps playing with the restored settings', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.sound = 'tone';
+	pulse.reset();
+	pulse.start();
+	assert.strictEqual(audio.oscillators.length, 0); // the default click
+	pulse.restore();
+	assert.ok(pulse.playing);
+	assert.strictEqual(pulse.sound, 'tone');
+	assert.strictEqual(audio.buffer_sources[0]!.stop.mock.calls.length, 1);
+	assert.ok(audio.oscillators.length > 0); // restarted as the tone
+});

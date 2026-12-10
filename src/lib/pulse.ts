@@ -3,7 +3,7 @@ import { clamp, round } from '@fuzdev/fuz_util/maths.ts';
 
 export const PULSE_RATE_MIN = 1;
 
-export const PULSE_RATE_MAX = 100;
+export const PULSE_RATE_MAX = 120;
 
 /**
  * Pulses per second, in Hz. Slow rates are heard as a rhythm
@@ -22,6 +22,20 @@ export const PulseRate = s.flavor(
 export type PulseRate = s.Infer<typeof PulseRate>;
 
 export const DEFAULT_PULSE_RATE: PulseRate = 40;
+
+export const PULSE_RATE_PRESET_MIN = 30;
+
+export const PULSE_RATE_PRESET_MAX = 50;
+
+/**
+ * The rates offered at a click, every whole number from `PULSE_RATE_PRESET_MIN`
+ * to `PULSE_RATE_PRESET_MAX`, around `DEFAULT_PULSE_RATE`.
+ * Where a listener's response peaks varies from person to person around 40 Hz.
+ */
+export const PULSE_RATE_PRESETS: ReadonlyArray<PulseRate> = Array.from(
+	{ length: PULSE_RATE_PRESET_MAX - PULSE_RATE_PRESET_MIN + 1 },
+	(_, i) => PULSE_RATE_PRESET_MIN + i
+);
 
 /**
  * - `click` is a train of short clicks

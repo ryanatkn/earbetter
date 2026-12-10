@@ -117,7 +117,11 @@
 			/>
 			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pulse_sound_is_pitched(pulse.sound)} />
 		</fieldset>
-		<button type="button" onclick={pulse.reset}>reset</button>
+		{#if pulse.restorable}
+			<button type="button" class="width:100%" onclick={pulse.restore}>restore</button>
+		{:else}
+			<button type="button" class="width:100%" onclick={pulse.reset}>reset</button>
+		{/if}
 	</form>
 	<PulseAudioReadout {audio_context} playing={pulse.playing} />
 	<Footer />

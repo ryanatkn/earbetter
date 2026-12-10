@@ -65,7 +65,17 @@ export class Pulse {
 	}
 	set data(value: PulseData) {
 		this.#data = value;
+		this.#restorable = null;
 		set_in_storage(this.storage_key, value);
+	}
+
+	/**
+	 * The settings from before the last `reset`, until a setting changes.
+	 * Not persisted, so a reload forgets them.
+	 */
+	#restorable: PulseData | null = $state.raw(null);
+	get restorable(): boolean {
+		return this.#restorable !== null;
 	}
 
 	get rate(): PulseRate {
@@ -255,15 +265,41 @@ export class Pulse {
 	/**
 	 * Returns every setting to its default, keeping the volume, which belongs to the owner.
 	 * Clears the stored data instead of storing the defaults, so later defaults apply.
+	 * The settings it replaced can be brought back with `restore`
+	 * until a setting changes.
 	 * A playing pulse keeps playing with the defaults.
 	 */
 	reset = (): void => {
+		const restorable = this.#data;
+		this.#replay(() => {
+			this.#data = s.parse_or_throw(PulseData, {});
+			set_in_storage(this.storage_key, undefined);
+		});
+		this.#restorable = restorable;
+	};
+
+	/**
+	 * Brings back the settings from before the last `reset`, if no setting has changed since.
+	 * A playing pulse keeps playing with them.
+	 */
+	restore = (): void => {
+		const restorable = this.#restorable;
+		if (!restorable) return;
+		this.#replay(() => {
+			this.data = restorable;
+		});
+	};
+
+	/**
+	 * Calls `change` with the pulse stopped, restarting it after if it was playing,
+	 * for changes to many settings at once.
+	 */
+	#replay(change: () => void): void {
 		const playing = this.playing;
 		this.stop();
-		this.#data = s.parse_or_throw(PulseData, {});
-		set_in_storage(this.storage_key, undefined);
+		change();
 		if (playing) this.start();
-	};
+	}
 
 	toggle = (): void => {
 		if (this.#voice) {
