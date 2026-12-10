@@ -12,7 +12,7 @@
 </script>
 
 <footer>
-	<div class="mb_lg" style:--font_size="var(--font_size_xl)">
+	<div class="mb_xl3" style:--font_size="var(--font_size_xl)">
 		<SiteBreadcrumb {hide_main_menu_button} />
 	</div>
 	<div class="box">
@@ -26,7 +26,7 @@
 <style>
 	footer {
 		padding: var(--font_size_md);
-		margin: var(--space_xl3) auto;
+		margin: var(--space_xl5) auto;
 		text-align: center;
 	}
 </style>
