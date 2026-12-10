@@ -16,6 +16,9 @@
 
 	// TODO @many let any routes (and components?) add sections to the menu via snippets
 
+	const PULSE_RESEARCH_URL =
+		'https://github.com/ryanatkn/earbetter/blob/main/docs/pulse-research.md';
+
 	const app = app_context.get();
 
 	const main_menu = main_menu_context.get();
@@ -36,8 +39,9 @@
 		<div class="section_body">
 			<p>
 				Earbetter is an <a href="https://wikipedia.org/wiki/Ear_training">ear trainer</a>. The
-				website also has some other music tools like
-				<a href={resolve('/piano')}>a virtual piano</a>. More planned, stay tuned.
+				website also has some other music tools like <a href={resolve('/piano')}>a virtual piano</a>
+				and <a href={resolve('/pulse')}>a pulse of sound at an adjustable rate</a>
+				(<a href={PULSE_RESEARCH_URL}>research notes</a>). More planned, stay tuned.
 			</p>
 			<p>
 				It's made with Svelte and TypeScript.
