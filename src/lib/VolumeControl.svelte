@@ -11,7 +11,7 @@
 <label class="text-align:center">
 	<div class="title">volume</div>
 	<div class="row">
-		<input type="number" class="small_input" bind:value={volume} step={0.01} min={0} max={1} />
+		<input type="number" class="small_input" bind:value={volume} step={0.01} />
 		<input type="range" bind:value={volume} step={0.01} min={0} max={1} />
 	</div>
 </label>

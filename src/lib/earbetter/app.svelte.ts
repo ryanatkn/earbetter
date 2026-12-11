@@ -17,7 +17,7 @@ import { load_from_storage, set_in_storage } from '../storage.ts';
 import { RealmId, RealmData } from './realm.ts';
 import default_project_data from '../projects/default_project.ts';
 import { to_next_name } from '../entity.ts';
-import { with_velocity, type Instrument, type Volume } from '../audio_helpers.ts';
+import { Volume, with_velocity, type Instrument } from '../audio_helpers.ts';
 import { start_playing_note, type StopPlaying } from '../play_note.ts';
 import { to_notes_in_scale, type Midi, type PitchClass, type Scale } from '../music.ts';
 import { MidiInputs } from '../midi_inputs.svelte.ts';
@@ -120,8 +120,14 @@ export class App {
 	get volume(): Volume {
 		return this.site_data.volume;
 	}
-	set volume(volume: Volume) {
-		if (volume !== this.site_data.volume) this.site_data = { ...this.site_data, volume };
+	/**
+	 * Ignores a value outside `Volume`, like one typed into a number input,
+	 * which the input's own limits don't stop and which would play far too loud.
+	 */
+	set volume(value: Volume) {
+		const parsed = s.parse(Volume, value);
+		if (!parsed.ok || parsed.value === this.site_data.volume) return;
+		this.site_data = { ...this.site_data, volume: parsed.value };
 	}
 	get instrument(): Instrument {
 		return this.site_data.instrument;

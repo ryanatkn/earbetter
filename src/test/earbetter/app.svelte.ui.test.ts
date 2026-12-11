@@ -61,3 +61,16 @@ test('register_form tracks the mounted form until it unmounts', () => {
 	assert.strictEqual(app.form_els.level, null);
 	assert.strictEqual(app.form_els.realm, null);
 });
+
+test('volume ignores values outside its range, like ones typed into a number input', () => {
+	const app = create_app();
+	app.volume = 0.3;
+	app.volume = 3;
+	assert.strictEqual(app.volume, 0.3);
+	app.volume = -0.5;
+	assert.strictEqual(app.volume, 0.3);
+	app.volume = Number.NaN;
+	assert.strictEqual(app.volume, 0.3);
+	app.volume = 1;
+	assert.strictEqual(app.volume, 1);
+});

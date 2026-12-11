@@ -65,8 +65,6 @@
 				class="small_input"
 				bind:value={() => shown_width, (v) => (width = v)}
 				step="any"
-				{min}
-				{max}
 				{disabled}
 			/>
 			<input

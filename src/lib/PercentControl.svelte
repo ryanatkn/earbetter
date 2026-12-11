@@ -30,8 +30,6 @@
 			class="small_input"
 			bind:value={() => round(value * 100, 0), (v) => (value = v / 100)}
 			step={1}
-			min={min * 100}
-			max={max * 100}
 			{disabled}
 		/>
 		<input

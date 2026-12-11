@@ -11,14 +11,7 @@
 <label class="text-align:center">
 	<div class="title">rate (Hz)</div>
 	<div class="row">
-		<input
-			type="number"
-			class="small_input"
-			bind:value={rate}
-			step={0.1}
-			min={PULSE_RATE_MIN}
-			max={PULSE_RATE_MAX}
-		/>
+		<input type="number" class="small_input" bind:value={rate} step={0.1} />
 		<!-- logarithmic, so the slow rates where a rhythm turns into a buzz get their share of the travel -->
 		<input
 			type="range"
