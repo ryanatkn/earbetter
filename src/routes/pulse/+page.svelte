@@ -16,6 +16,7 @@
 	import { PULSE_STOP_DURATION } from '#lib/pulse_audio.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
 	import ChoiceControl from '#lib/ChoiceControl.svelte';
+	import ColorField from '#lib/ColorField.svelte';
 	import PercentControl from '#lib/PercentControl.svelte';
 	import PulseAudioReadout from '#lib/PulseAudioReadout.svelte';
 	import PulsePitchControl from '#lib/PulsePitchControl.svelte';
@@ -43,6 +44,8 @@
 	// and state for the readout, which reports on it.
 	let audio_context: AudioContext | null = $state.raw(null);
 	let shared_suspended = false;
+
+	let color_field_open = $state(false);
 
 	const pulse = new Pulse(() => {
 		if (audio_context) return audio_context;
@@ -148,6 +151,18 @@
 			{pulse.playing ? 'stop pulse' : 'play pulse'}
 		</button>
 	</section>
+	<section class="mb_xl3">
+		<button
+			type="button"
+			title="fill the screen with a slowly shifting color, closed by any click or key"
+			onclick={() => (color_field_open = true)}
+		>
+			color field
+		</button>
+	</section>
+	{#if color_field_open}
+		<ColorField onclose={() => (color_field_open = false)} />
+	{/if}
 	<Footer />
 </main>
 
