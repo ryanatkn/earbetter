@@ -13,8 +13,8 @@
 		pulse_waveforms,
 		to_pulse_option_label
 	} from '#lib/pulse.ts';
-	import { PULSE_STOP_DURATION } from '#lib/pulse_audio.ts';
 	import { Pulse } from '#lib/pulse.svelte.ts';
+	import { PulseAudioContext } from '#lib/pulse_audio_context.svelte.ts';
 	import ChoiceControl from '#lib/ChoiceControl.svelte';
 	import ColorField from '#lib/ColorField.svelte';
 	import PercentControl from '#lib/PercentControl.svelte';
@@ -30,32 +30,18 @@
 
 	const app = app_context.get();
 
-	const get_shared_audio_context = audio_context_context.get();
+	// created on the first play, during the click like every first touch of a context
+	const pulse_audio_context = new PulseAudioContext({
+		get_shared_audio_context: audio_context_context.get(),
+		create_audio_context,
+		set_timeout: (callback, ms) => setTimeout(callback, ms)
+	});
 
-	/**
-	 * Extra seconds before closing the context, for timer and clock jitter.
-	 */
-	const CLOSE_MARGIN = 0.1;
+	const pulse = new Pulse(pulse_audio_context.get);
 
-	// The pulse gets its own context because it plays for minutes with nothing to respond to,
-	// so it trades the shared context's low latency for bigger buffers,
-	// which run dry far less often on a busy or weak device, heard as skips.
-	// Created on the first play, during the click like every first touch of a context,
-	// and state for the readout, which reports on it.
-	let audio_context: AudioContext | null = $state.raw(null);
-	let shared_suspended = false;
+	const pitched = $derived(pulse_sound_is_pitched(pulse.sound));
 
 	let color_field_open = $state(false);
-
-	const pulse = new Pulse(() => {
-		if (audio_context) return audio_context;
-		audio_context = create_audio_context({ latencyHint: 'playback' });
-		// idle but running, the shared context would keep rendering silence beside the pulse,
-		// and nothing on this page plays through it
-		void get_shared_audio_context().suspend();
-		shared_suspended = true;
-		return audio_context;
-	});
 
 	// a genuine effect: the volume is the app's and changes from places this page doesn't see,
 	// like the main menu and other tabs, and the playing sound is external to Svelte
@@ -67,15 +53,15 @@
 	// and its context closes once the stop has faded out
 	onDestroy(() => {
 		pulse.stop();
-		if (shared_suspended) void get_shared_audio_context().resume();
-		const ac = audio_context;
-		if (!ac) return;
-		// the fade has to reach the speaker before closing cuts it,
-		// and the big buffers this context asked for delay it on the way there
-		const latency = (ac.baseLatency || 0) + (ac.outputLatency || 0);
-		setTimeout(() => void ac.close(), (PULSE_STOP_DURATION + latency + CLOSE_MARGIN) * 1000);
+		pulse_audio_context.close();
 	});
 </script>
+
+{#snippet play_button()}
+	<button type="button" class="big" onclick={pulse.toggle}>
+		{pulse.playing ? 'stop pulse' : 'play pulse'}
+	</button>
+{/snippet}
 
 <svelte:head>
 	<title>Earbetter: pulse</title>
@@ -85,9 +71,7 @@
 	<BackButton onclick={() => goto(resolve('/'))} />
 	<Header />
 	<section class="mt_xl3 mb_md">
-		<button type="button" class="big" onclick={pulse.toggle}>
-			{pulse.playing ? 'stop pulse' : 'play pulse'}
-		</button>
+		{@render play_button()}
 	</section>
 	<p class="mb_xl3">
 		<a href="https://github.com/ryanatkn/earbetter/blob/main/docs/pulse-research.md">
@@ -128,15 +112,15 @@
 				label="waveform"
 				to_option_label={to_pulse_option_label}
 				columns={2}
-				disabled={!pulse_sound_is_pitched(pulse.sound)}
+				disabled={!pitched}
 			/>
-			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pulse_sound_is_pitched(pulse.sound)} />
+			<PulsePitchControl bind:pitch={pulse.pitch} disabled={!pitched} />
 			<ChoiceControl
 				bind:value={pulse.melody}
 				options={pulse_melodies}
 				label="melody"
 				columns={2}
-				disabled={!pulse_sound_is_pitched(pulse.sound)}
+				disabled={!pitched}
 			/>
 		</fieldset>
 		{#if pulse.restorable}
@@ -145,11 +129,9 @@
 			<button type="button" class="width:100%" onclick={pulse.reset}>reset</button>
 		{/if}
 	</form>
-	<PulseAudioReadout {audio_context} playing={pulse.playing} />
+	<PulseAudioReadout audio_context={pulse_audio_context.audio_context} playing={pulse.playing} />
 	<section class="mb_xl3">
-		<button type="button" class="big" onclick={pulse.toggle}>
-			{pulse.playing ? 'stop pulse' : 'play pulse'}
-		</button>
+		{@render play_button()}
 	</section>
 	<section class="mb_xl3">
 		<button

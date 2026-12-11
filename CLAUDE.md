@@ -34,13 +34,16 @@ loads.
   `App.start_note` and `App.stop_note`.
 - **The pulse page** plays for minutes, so it owns its own context with
   `latencyHint: 'playback'`, whose bigger buffers skip less on busy devices.
-  It suspends the shared context while in use and closes its own on leaving.
+  `PulseAudioContext` (`src/lib/pulse_audio_context.svelte.ts`) creates it,
+  suspends the shared context while in use, and closes its own on leaving.
   `PulseAudioReadout` shows its latency and, where the browser reports them,
   skips.
 - **Pulse modules**, each depending only on the ones before it:
   `src/lib/pulse.ts` defines the settings (schemas, defaults, sound
-  predicates), `src/lib/pulse_render.ts` renders samples and measures
-  loudness without an `AudioContext`, `src/lib/pulse_audio.ts` builds the
+  predicates), `src/lib/pulse_loudness.ts` estimates how loud samples are
+  heard (A-weighting, the ear's bands) knowing nothing of the pulse sounds,
+  `src/lib/pulse_render.ts` renders samples and levels them without an
+  `AudioContext`, `src/lib/pulse_audio.ts` builds the
   audio graph (`start_pulse`), `src/lib/pulse.svelte.ts` holds the persisted
   settings (`Pulse`), and the `Pulse*Control.svelte` components and the shared
   `PercentControl` and `ChoiceControl` set them.
@@ -49,7 +52,8 @@ loads.
   crossfades to it in phase.
 - **Loudness balance**: every sound is turned down partway toward the
   loudness of `tone` at its defaults, by `to_pulse_balance_level` in
-  `pulse_render.ts`, a rough band-sum estimate fit to one study (see
+  `pulse_render.ts`, over the band-sum estimate of `pulse_loudness.ts`, which
+  is rough and fit to one study (see
   `docs/pulse-research-sound.md`). Trains bake it into their loop and
   modulated sounds pass through a balance gain.
 - **Melody**: the pitched sounds can wander their pitch

@@ -103,12 +103,12 @@ export class Pulse {
 	get sound(): PulseSound {
 		return this.data.sound;
 	}
-	set sound(sound: PulseSound) {
-		if (sound === this.data.sound) return;
+	/**
+	 * Ignores values that aren't a valid `PulseSound`, like the setter of `rate`.
+	 */
+	set sound(value: PulseSound) {
 		// each sound builds its own audio graph, so the change can't be pushed to the voice
-		this.#replay(() => {
-			this.data = { ...this.data, sound };
-		});
+		this.#replay_assign('sound', PulseSound, value);
 	}
 
 	get pitch(): PulsePitch {
@@ -204,13 +204,8 @@ export class Pulse {
 	 * Ignores values that aren't a valid `PulseMelody`, like the setter of `rate`.
 	 */
 	set melody(value: PulseMelody) {
-		const parsed = s.parse(PulseMelody, value);
-		if (!parsed.ok || parsed.value === this.data.melody) return;
-		const melody = parsed.value;
 		// a melody is scheduled from the start of a pulse, so the change can't be pushed to the voice
-		this.#replay(() => {
-			this.data = { ...this.data, melody };
-		});
+		this.#replay_assign('melody', PulseMelody, value);
 	}
 
 	/**
@@ -222,10 +217,37 @@ export class Pulse {
 		schema: s.Schema<PulseData[K]>,
 		value: unknown
 	): PulseData[K] | null {
+		const parsed = this.#parse_change(key, schema, value);
+		if (parsed !== null) this.data = { ...this.data, [key]: parsed };
+		return parsed;
+	}
+
+	/**
+	 * Like `#assign` for a setting the playing voice can't take,
+	 * so a change restarts it, see `#replay`.
+	 */
+	#replay_assign<K extends keyof PulseData>(
+		key: K,
+		schema: s.Schema<PulseData[K]>,
+		value: unknown
+	): void {
+		const parsed = this.#parse_change(key, schema, value);
+		if (parsed === null) return;
+		this.#replay(() => {
+			this.data = { ...this.data, [key]: parsed };
+		});
+	}
+
+	/**
+	 * @returns `value` parsed if it's valid and differs from the setting at `key`, otherwise `null`
+	 */
+	#parse_change<K extends keyof PulseData>(
+		key: K,
+		schema: s.Schema<PulseData[K]>,
+		value: unknown
+	): PulseData[K] | null {
 		const parsed = s.parse(schema, value);
-		if (!parsed.ok || parsed.value === this.data[key]) return null;
-		this.data = { ...this.data, [key]: parsed.value };
-		return parsed.value;
+		return parsed.ok && parsed.value !== this.data[key] ? parsed.value : null;
 	}
 
 	// a plain field, not state, because nothing renders from it

@@ -3,7 +3,9 @@ import { assert, vi, type Mock } from 'vitest';
 import { DEFAULT_PULSE_PITCH, DEFAULT_PULSE_WIDTHS, type PulseTrainSound } from '#lib/pulse.ts';
 import {
 	create_pulse_balanced_train_loop,
-	create_pulse_train_loop,
+	create_pulse_raw_train_loop,
+	scale_samples,
+	to_pulse_train_level,
 	type PulseTrainParams
 } from '#lib/pulse_render.ts';
 
@@ -165,11 +167,20 @@ const to_train_params = (
 	...params
 });
 
+/**
+ * The loop of a train sound leveled for its width by `to_pulse_train_level`,
+ * before it's balanced against the other sounds.
+ */
 export const train_loop = (
 	sound: PulseTrainSound,
 	sample_rate: number,
 	params: Partial<PulseTrainParams> & Pick<PulseTrainParams, 'rate'>
-): Float32Array => create_pulse_train_loop(sound, sample_rate, to_train_params(sound, params));
+): Float32Array => {
+	const train_params = to_train_params(sound, params);
+	const samples = create_pulse_raw_train_loop(sound, sample_rate, train_params);
+	scale_samples(samples, to_pulse_train_level(samples, sound, sample_rate, train_params));
+	return samples;
+};
 
 /**
  * The loop a playing train sound loops, balanced against the other sounds.

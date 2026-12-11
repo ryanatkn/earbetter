@@ -33,7 +33,7 @@ import {
 	create_pulse_melody_walk
 } from './pulse.ts';
 import {
-	create_pulse_swell_wave,
+	to_pulse_swell_wave,
 	to_pulse_swell_level,
 	PULSE_WAVEFORM_LEVELS,
 	create_pulse_gate_shape,
@@ -45,14 +45,14 @@ import {
 	create_pulse_raw_train_loop,
 	create_pulse_modulated_samples,
 	scale_samples,
-	to_pulse_train_level,
+	to_pulse_balanced_train_level,
 	to_pulse_train_reference_loudness,
 	to_pulse_gate_level,
 	to_pulse_swell_power,
-	to_pulse_bands,
 	to_pulse_balance_level,
 	PULSE_TONE_LEVEL
 } from './pulse_render.ts';
+import { to_pulse_bands } from './pulse_loudness.ts';
 
 /**
  * A playing pulse, adjustable until it's stopped.
@@ -294,6 +294,30 @@ const to_sample_time = (time: number, sample_rate: number): number =>
 	Math.round(time * sample_rate) / sample_rate;
 
 /**
+ * The time to start a loop at: on a sample, `to_pulse_loop_lookahead` from now.
+ */
+const to_start_time = (ac: AudioContext): number =>
+	to_sample_time(ac.currentTime + to_pulse_loop_lookahead(ac), ac.sampleRate);
+
+/**
+ * Starts a silent source that ends at `end` on the audio clock, for its `onended`,
+ * an event of the audio clock and not a timer.
+ * @param destination - where it connects, so the context runs it
+ */
+const start_silent_source = (
+	ac: AudioContext,
+	destination: AudioNode,
+	end: number
+): ConstantSourceNode => {
+	const node = ac.createConstantSource();
+	node.offset.setValueAtTime(0, ac.currentTime);
+	node.connect(destination);
+	node.start();
+	node.stop(end);
+	return node;
+};
+
+/**
  * The time constant of the crossfade between swapped loops, in seconds.
  * The old loop fades out as the new one fades in with the same time constant,
  * so their gains always sum to one, and the loops are in phase so nothing doubles or cancels.
@@ -304,6 +328,18 @@ export const PULSE_SWAP_FADE_TIME_CONSTANT = 0.002;
  * How many fade time constants the old loop plays after a swap, leaving under 0.1% of it.
  */
 export const PULSE_SWAP_FADE_LENGTH = 8;
+
+/**
+ * Fades `next` in from silence and `previous` out from wherever it is, both from `time`.
+ * @returns when `previous` has faded out, to stop what it plays
+ */
+const crossfade = (previous: GainNode, next: GainNode, time: number): number => {
+	next.gain.setValueAtTime(0, time);
+	next.gain.setTargetAtTime(1, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+	// glides from wherever it is, so one swapped out while still fading in doesn't jump
+	previous.gain.setTargetAtTime(0, time, PULSE_SWAP_FADE_TIME_CONSTANT);
+	return time + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH;
+};
 
 /**
  * The samples of a loop with the rate its pulses repeat at,
@@ -365,26 +401,45 @@ const start_swappable_loop = (
 			offset
 		};
 	};
-	const to_start_time = (): number =>
-		to_sample_time(ac.currentTime + to_pulse_loop_lookahead(ac), ac.sampleRate);
-	let playing = play(render(), to_start_time(), 0);
+	let playing = play(render(), to_start_time(ac), 0);
 	return {
 		swap: () => {
 			const loop = render();
 			// read after rendering, so the time doesn't fall behind the clock while it renders
-			const time = to_start_time();
+			const time = to_start_time(ac);
 			const previous = playing;
 			const position = (previous.offset + time - previous.time) % previous.duration;
 			const phase = (position * previous.rate) % 1;
 			playing = play(loop, time, to_sample_time(phase / loop.rate, ac.sampleRate));
-			playing.fade.gain.setValueAtTime(0, time);
-			playing.fade.gain.setTargetAtTime(1, time, PULSE_SWAP_FADE_TIME_CONSTANT);
-			// glides from wherever it is, so a loop swapped out while still fading in doesn't jump
-			previous.fade.gain.setTargetAtTime(0, time, PULSE_SWAP_FADE_TIME_CONSTANT);
-			previous.node.stop(time + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH);
+			previous.node.stop(crossfade(previous.fade, playing.fade, time));
 			previous.node.onended = () => previous.fade.disconnect();
 		},
 		stop: (time) => stop_node(playing.node, time)
+	};
+};
+
+/**
+ * Creates a `get_reference_loudness` for the train loops of `sound` that keeps the loudness
+ * until a setting it depends on changes, so it outlives width changes,
+ * which are what a width slider sends.
+ * @param get_params - the settings the loops are rendering with
+ */
+const create_reference_loudness_cache = (
+	sound: PulseTrainSound,
+	sample_rate: number,
+	get_params: () => PulseTrainParams
+): (() => number) => {
+	let reference: { key: string; loudness: number } | null = null;
+	return () => {
+		const params = get_params();
+		const key = `${params.rate} ${params.pitch} ${params.waveform}`;
+		if (reference?.key !== key) {
+			reference = {
+				key,
+				loudness: to_pulse_train_reference_loudness(sound, sample_rate, params)
+			};
+		}
+		return reference.loudness;
 	};
 };
 
@@ -395,18 +450,11 @@ const start_train_source = (
 	initial_params: PulseTrainParams
 ): PulseSource => {
 	let params = initial_params;
-	// the reference loudness outlives width changes, which are what a width slider sends
-	let reference: { key: string; loudness: number } | null = null;
-	const get_reference_loudness = (): number => {
-		const key = `${params.rate} ${params.pitch} ${params.waveform}`;
-		if (reference?.key !== key) {
-			reference = {
-				key,
-				loudness: to_pulse_train_reference_loudness(sound, ac.sampleRate, params)
-			};
-		}
-		return reference.loudness;
-	};
+	const get_reference_loudness = create_reference_loudness_cache(
+		sound,
+		ac.sampleRate,
+		() => params
+	);
 	const loop = start_swappable_loop(ac, output, () => ({
 		samples: create_pulse_balanced_train_loop(sound, ac.sampleRate, params, get_reference_loudness),
 		rate: params.rate
@@ -463,11 +511,7 @@ const start_melody_clock = (
 	const first_end = schedule_chunk();
 	let ahead_end = schedule_chunk();
 	const wait = (end: number): void => {
-		const node = ac.createConstantSource();
-		node.offset.setValueAtTime(0, ac.currentTime);
-		node.connect(destination);
-		node.start();
-		node.stop(end);
+		const node = start_silent_source(ac, destination, end);
 		node.onended = () => {
 			node.disconnect();
 			if (cancelled) return;
@@ -533,6 +577,7 @@ const start_melody_train_source = (
 	const sample_rate = ac.sampleRate;
 	const walk = create_pulse_melody_walk(random);
 	let params = initial_params;
+	const get_reference_loudness = create_reference_loudness_cache(sound, sample_rate, () => params);
 
 	/**
 	 * @param time - when to start on the audio clock, in seconds, on a sample
@@ -548,10 +593,13 @@ const start_melody_train_source = (
 		const { rate } = params;
 		// every note takes the level of the loop at the `PulsePitch`
 		const base = create_pulse_raw_train_loop(sound, sample_rate, params);
-		const width_level = to_pulse_train_level(base, sound, sample_rate, params);
-		scale_samples(base, width_level);
-		const level =
-			width_level * to_pulse_balance_level(to_pulse_bands(base, sample_rate, false), sample_rate);
+		const level = to_pulse_balanced_train_level(
+			base,
+			sound,
+			sample_rate,
+			params,
+			get_reference_loudness
+		);
 		const buffers: Map<Semitones, AudioBuffer> = new Map();
 		const to_buffer = (interval: Semitones): AudioBuffer => {
 			let buffer = buffers.get(interval);
@@ -634,9 +682,7 @@ const start_melody_train_source = (
 		return schedule;
 	};
 
-	const to_start_time = (): number =>
-		to_sample_time(ac.currentTime + to_pulse_loop_lookahead(ac), sample_rate);
-	let playing = start_schedule(to_start_time(), 0, null);
+	let playing = start_schedule(to_start_time(ac), 0, null);
 
 	const cancel = (schedule: Schedule, time: number): void => {
 		schedule.cancelled = true;
@@ -651,7 +697,7 @@ const start_melody_train_source = (
 	const update = (changes: Partial<PulseTrainParams>): void => {
 		params = { ...params, ...changes };
 		const previous = playing;
-		const time = to_start_time();
+		const time = to_start_time(ac);
 		const position = ((time * sample_rate - previous.origin) / previous.length) * previous.periods;
 		const pulse = Math.max(0, Math.floor(position + 1e-6));
 		const phase = clamp(position - pulse, 0, 1);
@@ -661,10 +707,7 @@ const start_melody_train_source = (
 			phase,
 			note ? { index: note.index, pulses: note.end - pulse } : null
 		);
-		playing.fade.gain.setValueAtTime(0, time);
-		playing.fade.gain.setTargetAtTime(1, time, PULSE_SWAP_FADE_TIME_CONSTANT);
-		previous.fade.gain.setTargetAtTime(0, time, PULSE_SWAP_FADE_TIME_CONSTANT);
-		cancel(previous, time + PULSE_SWAP_FADE_TIME_CONSTANT * PULSE_SWAP_FADE_LENGTH);
+		cancel(previous, crossfade(previous.fade, playing.fade, time));
 	};
 	return {
 		set_rate: (rate) => update({ rate }),
@@ -677,11 +720,7 @@ const start_melody_train_source = (
 		stop: (time) => {
 			cancel(playing, time);
 			// the notes end at different times, so a silent source marks the end of the sound
-			const ended = ac.createConstantSource();
-			ended.offset.setValueAtTime(0, ac.currentTime);
-			ended.connect(playing.fade);
-			ended.start();
-			return stop_node(ended, time);
+			return start_silent_source(ac, playing.fade, time);
 		}
 	};
 };
@@ -738,7 +777,7 @@ const start_modulated_source = (
 				true
 			);
 		}
-		const wave = create_pulse_swell_wave(params.sharpness);
+		const wave = to_pulse_swell_wave(params.sharpness);
 		const power =
 			(level * to_pulse_swell_level(wave, params.depth)) ** 2 *
 			to_pulse_swell_power(wave, params.depth);
@@ -918,7 +957,7 @@ const start_swell_modulator = (
 	level: number
 ): PulseModulator => {
 	let depth = initial_depth;
-	let wave = create_pulse_swell_wave(initial_sharpness);
+	let wave = to_pulse_swell_wave(initial_sharpness);
 	// the oscillator swings the gain both ways from where it rests through `swing`,
 	// so at full depth it reaches silence without inverting
 	const swing = ac.createGain();
@@ -948,7 +987,7 @@ const start_swell_modulator = (
 			update_level(true);
 		},
 		set_sharpness: (sharpness) => {
-			wave = create_pulse_swell_wave(sharpness);
+			wave = to_pulse_swell_wave(sharpness);
 			set_wave();
 			update_level(true);
 		},

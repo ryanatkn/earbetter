@@ -450,6 +450,18 @@ test('the melody ignores values that are not a melody', () => {
 	assert.strictEqual(read_stored(), null);
 });
 
+test('the sound ignores values that are not a sound and keeps playing', () => {
+	const audio = create_fake_pulse_audio();
+	const pulse = create_pulse(audio);
+	pulse.start();
+	const sources = audio.buffer_sources.length;
+	pulse.sound = 'hum' as any;
+	assert.strictEqual(pulse.sound, DEFAULT_PULSE_SOUND);
+	assert.strictEqual(read_stored(), null);
+	assert.strictEqual(audio.buffer_sources.length, sources);
+	assert.strictEqual(audio.buffer_sources[0]!.stop.mock.calls.length, 0);
+});
+
 test('changing the melody restarts a playing pulse with it', () => {
 	const audio = create_fake_pulse_audio();
 	const pulse = create_pulse(audio);

@@ -11,7 +11,8 @@ import {
 	PULSE_SOFT_CLICK_WIDTH_MAX,
 	pulse_waveforms,
 	PULSE_WIDTH_MIN,
-	type PulseTrainSound
+	type PulseTrainSound,
+	type PulseWaveform
 } from '#lib/pulse.ts';
 import {
 	create_pulse_click_shape,
@@ -19,8 +20,7 @@ import {
 	create_pulse_noise_samples,
 	create_pulse_pip_shape,
 	create_pulse_soft_click_shape,
-	create_pulse_swell_wave,
-	create_pulse_train_loop,
+	to_pulse_swell_wave,
 	create_pulse_train_samples,
 	PULSE_DUTY_LEVEL_REFERENCE,
 	PULSE_SWELL_EXPONENT_MAX,
@@ -28,13 +28,11 @@ import {
 	PULSE_WIDTH_LEVEL_MAX,
 	type PulseSwellWave,
 	to_pulse_gate_level,
-	to_pulse_loudness,
 	to_pulse_shape_duration,
 	to_pulse_swell_exponent,
 	to_pulse_swell_level,
 	to_pulse_swell_value,
 	to_pulse_train_reference_loudness,
-	PULSE_BAND_COUNT,
 	PULSE_LOUDNESS_BALANCE,
 	PULSE_TONE_LEVEL,
 	create_pulse_balanced_train_loop,
@@ -42,10 +40,15 @@ import {
 	type PulseModulatedParams,
 	create_pulse_raw_train_loop,
 	to_pulse_balance_level,
-	to_pulse_bands,
-	to_pulse_loudness_gain,
+	to_pulse_balanced_train_level,
 	to_pulse_train_level
 } from '#lib/pulse_render.ts';
+import {
+	to_hann,
+	to_pulse_bands,
+	to_pulse_loudness,
+	to_pulse_loudness_gain
+} from '#lib/pulse_loudness.ts';
 import { assert_close, train_loop } from './pulse_test_helpers.ts';
 
 /**
@@ -178,6 +181,44 @@ describe('create_pulse_pip_shape', () => {
 		}
 	});
 
+	/**
+	 * The band-limited series of `waveform` summed directly, harmonic by harmonic.
+	 */
+	const to_series_value = (waveform: PulseWaveform, phase: number, harmonics: number): number => {
+		let sum = 0;
+		for (let k = 1; k <= harmonics; k++) {
+			const sin = Math.sin(k * phase);
+			if (waveform === 'square' && k % 2 === 1) sum += (4 / Math.PI) * (sin / k);
+			if (waveform === 'triangle' && k % 2 === 1) {
+				sum += (8 / Math.PI ** 2) * ((k % 4 === 1 ? sin : -sin) / (k * k));
+			}
+			if (waveform === 'sawtooth') sum += (2 / Math.PI) * ((k % 2 === 1 ? sin : -sin) / k);
+		}
+		return sum;
+	};
+
+	test.each(
+		(['square', 'triangle', 'sawtooth'] as const).flatMap((w) =>
+			[55, 440].map((f): [PulseWaveform, number] => [w, f])
+		)
+	)('a %s pip at %i Hz is the band-limited series of its wave', (waveform, frequency) => {
+		const shape = create_pulse_pip_shape(48000, frequency, 0.02, waveform);
+		const harmonics = Math.floor(48000 / 2 / frequency);
+		const middle = (shape.length - 1) / 2;
+		const expected = Array.from({ length: shape.length }, (_, i) => {
+			const phase = (2 * Math.PI * frequency * (i - middle)) / 48000 + Math.PI / 2;
+			return (
+				to_hann(i, shape.length) *
+				PULSE_WAVEFORM_LEVELS[waveform] *
+				to_series_value(waveform, phase, harmonics)
+			);
+		});
+		const peak = Math.max(1, ...expected.map(Math.abs));
+		// off only by the linear interpolation between the points of its table,
+		// most beside the steep edges of the square and sawtooth
+		for (let i = 0; i < shape.length; i++) assert_close(shape[i]!, expected[i]! / peak, 5e-3);
+	});
+
 	test('leaves out the harmonics that would alias', () => {
 		// above a third of the Nyquist frequency a square has only its fundamental, so it's a sine
 		const sine = create_pulse_pip_shape(48000, 9000, 0.005, 'sine');
@@ -290,29 +331,6 @@ describe('create_pulse_train_samples', () => {
 	});
 });
 
-describe('to_pulse_loudness', () => {
-	const sine = (frequency: number, sample_rate = 48000): Float32Array => {
-		const samples = new Float32Array(sample_rate);
-		for (let i = 0; i < samples.length; i++) {
-			samples[i] = Math.sin((2 * Math.PI * frequency * i) / sample_rate);
-		}
-		return samples;
-	};
-
-	test('hears low frequencies far less than the middle', () => {
-		const ratio_db = (a: number, b: number): number =>
-			10 * Math.log10(to_pulse_loudness(sine(a), 48000) / to_pulse_loudness(sine(b), 48000));
-		// A-weighting is about -34.5 dB at 40 Hz and -19.1 dB at 100 Hz relative to 1 kHz
-		assert_close(ratio_db(40, 1000), -34.5, 0.5);
-		assert_close(ratio_db(100, 1000), -19.1, 0.5);
-		assert_close(ratio_db(2000, 1000), 1.2, 0.5);
-	});
-
-	test('ignores a constant offset', () => {
-		assert.strictEqual(to_pulse_loudness(new Float32Array(48000).fill(0.5), 48000) < 1e-6, true);
-	});
-});
-
 describe('to_pulse_gate_level', () => {
 	/**
 	 * Renders a second of a gated sine and measures its power, the way it's heard.
@@ -362,7 +380,7 @@ test('to_pulse_swell_exponent spans a sine swell to the sharpest', () => {
 	assert.strictEqual(to_pulse_swell_exponent(1), PULSE_SWELL_EXPONENT_MAX);
 });
 
-describe('create_pulse_swell_wave', () => {
+describe('to_pulse_swell_wave', () => {
 	// plays the wave like an oscillator does, then undoes the doubling and centering
 	const to_swell = (wave: PulseSwellWave, phase: number): number => {
 		let sum = 0;
@@ -371,14 +389,14 @@ describe('create_pulse_swell_wave', () => {
 	};
 
 	test('is exactly a sine with no sharpness', () => {
-		const wave = create_pulse_swell_wave(0);
+		const wave = to_pulse_swell_wave(0);
 		assert.deepEqual(wave.real, new Float32Array([0, 1]));
 		assert.strictEqual(wave.mean, 0.5);
 		assert.strictEqual(wave.power, 0.375);
 	});
 
 	test.each([0.01, 0.25, 0.5, 0.77, 1])('rebuilds the swell at sharpness %f', (sharpness) => {
-		const wave = create_pulse_swell_wave(sharpness);
+		const wave = to_pulse_swell_wave(sharpness);
 		const exponent = to_pulse_swell_exponent(sharpness);
 		assert.ok(wave.imag.every((v) => v === 0));
 		for (let i = 0; i < 64; i++) {
@@ -389,7 +407,7 @@ describe('create_pulse_swell_wave', () => {
 	});
 
 	test('narrows as it sharpens, so it averages lower', () => {
-		const means = [0, 0.25, 0.5, 0.75, 1].map((v) => create_pulse_swell_wave(v).mean);
+		const means = [0, 0.25, 0.5, 0.75, 1].map((v) => to_pulse_swell_wave(v).mean);
 		for (let i = 1; i < means.length; i++) assert.isBelow(means[i]!, means[i - 1]!);
 	});
 });
@@ -406,8 +424,8 @@ describe('to_pulse_swell_level', () => {
 	};
 
 	test('is exactly 1 for a sine swell', () => {
-		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(0), 1), 1);
-		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(0), 0.3), 1);
+		assert.strictEqual(to_pulse_swell_level(to_pulse_swell_wave(0), 1), 1);
+		assert.strictEqual(to_pulse_swell_level(to_pulse_swell_wave(0), 0.3), 1);
 	});
 
 	const cases: Array<[sharpness: number, depth: number]> = [
@@ -417,17 +435,17 @@ describe('to_pulse_swell_level', () => {
 		[0.25, 0.1]
 	];
 	test.each(cases)('keeps the power of a sine swell at %f with depth %f', (sharpness, depth) => {
-		const level = to_pulse_swell_level(create_pulse_swell_wave(sharpness), depth);
+		const level = to_pulse_swell_level(to_pulse_swell_wave(sharpness), depth);
 		assert.isAtMost(level, PULSE_WIDTH_LEVEL_MAX);
 		assert.closeTo(swell_power(sharpness, depth, level), swell_power(0, depth, 1), 1e-6);
 	});
 
 	test('changes nothing with no depth', () => {
-		assert.strictEqual(to_pulse_swell_level(create_pulse_swell_wave(1), 0), 1);
+		assert.strictEqual(to_pulse_swell_level(to_pulse_swell_wave(1), 0), 1);
 	});
 });
 
-describe('create_pulse_train_loop', () => {
+describe('to_pulse_train_level', () => {
 	test('is the train of the shape at the default width, without its offset', () => {
 		const samples = train_loop('click', 48000, { rate: 40 });
 		const plain = create_pulse_train_samples(48000, 40, create_pulse_click_shape(48000));
@@ -442,11 +460,15 @@ describe('create_pulse_train_loop', () => {
 			calls++;
 			return to_pulse_train_reference_loudness('click', 48000, { ...params, width: 1 });
 		};
-		create_pulse_train_loop('click', 48000, { ...params, width: 1 }, get_reference_loudness);
+		const default_params = { ...params, width: 1 };
+		const default_raw = create_pulse_raw_train_loop('click', 48000, default_params);
+		to_pulse_train_level(default_raw, 'click', 48000, default_params, get_reference_loudness);
 		assert.strictEqual(calls, 0);
-		assert.deepEqual(
-			create_pulse_train_loop('click', 48000, { ...params, width: 4 }, get_reference_loudness),
-			create_pulse_train_loop('click', 48000, { ...params, width: 4 })
+		const wide_params = { ...params, width: 4 };
+		const wide_raw = create_pulse_raw_train_loop('click', 48000, wide_params);
+		assert.strictEqual(
+			to_pulse_train_level(wide_raw, 'click', 48000, wide_params, get_reference_loudness),
+			to_pulse_train_level(wide_raw, 'click', 48000, wide_params)
 		);
 		assert.strictEqual(calls, 1);
 	});
@@ -538,17 +560,6 @@ const DEFAULT_MODULATED_PARAMS: PulseModulatedParams = {
 const to_decibels = (gain: number): number => 20 * Math.log10(gain);
 
 describe('create_pulse_raw_train_loop', () => {
-	test('is the loop before leveling, which the level turns into the loop', () => {
-		const params = { rate: 40, pitch: 69, width: 4, waveform: 'sine' } as const;
-		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
-		const level = to_pulse_train_level(raw, 'click', SAMPLE_RATE, params);
-		assert.ok(level > 0 && level !== 1);
-		assert.deepEqual(
-			raw.map((v) => v * level),
-			create_pulse_train_loop('click', SAMPLE_RATE, params)
-		);
-	});
-
 	test('needs no leveling at the default width', () => {
 		const params = { rate: 40, pitch: 69, width: 1, waveform: 'sine' } as const;
 		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
@@ -583,118 +594,6 @@ describe('create_pulse_modulated_samples', () => {
 		});
 		const period = SAMPLE_RATE / 40;
 		assert.ok(samples.subarray(period / 2, period).some((v) => Math.abs(v) > 0.1));
-	});
-});
-
-describe('to_pulse_bands', () => {
-	const to_tone = (frequency: number, amplitude = 1): Float32Array =>
-		Float32Array.from(
-			{ length: 65536 },
-			(_, i) => amplitude * Math.sin((2 * Math.PI * frequency * i) / SAMPLE_RATE)
-		);
-
-	test('returns a power for each band, strongest at the band of a tone', () => {
-		const low = to_pulse_bands(to_tone(250), SAMPLE_RATE, true);
-		const high = to_pulse_bands(to_tone(4000), SAMPLE_RATE, true);
-		assert.strictEqual(low.length, PULSE_BAND_COUNT);
-		assert.ok(low.indexOf(Math.max(...low)) < high.indexOf(Math.max(...high)));
-	});
-
-	test('scales with the power of the sound', () => {
-		const one = to_pulse_bands(to_tone(1000), SAMPLE_RATE, true);
-		const half = to_pulse_bands(to_tone(1000, 0.5), SAMPLE_RATE, true);
-		for (let i = 0; i < one.length; i++) assert_close(half[i]!, one[i]! / 4, 1e-9);
-	});
-
-	test('weights a low tone below a tone the ear is more sensitive to', () => {
-		const sum = (bands: Float64Array): number => bands.reduce((total, v) => total + v, 0);
-		assert.ok(
-			sum(to_pulse_bands(to_tone(100), SAMPLE_RATE, true)) <
-				sum(to_pulse_bands(to_tone(1000), SAMPLE_RATE, true)) / 10
-		);
-	});
-
-	test('measures a loop whole, the same wherever its pulse sits in it', () => {
-		const loop = new Float32Array(SAMPLE_RATE);
-		loop.fill(1, 0, 48);
-		const shifted = new Float32Array(SAMPLE_RATE);
-		shifted.fill(1, 30000, 30048);
-		const a = to_pulse_bands(loop, SAMPLE_RATE, false);
-		const b = to_pulse_bands(shifted, SAMPLE_RATE, false);
-		for (let i = 0; i < a.length; i++) assert_close(b[i]! / a[i]!, 1, 1e-6);
-	});
-});
-
-describe('to_pulse_loudness_gain', () => {
-	const LENGTH = 65536;
-	const PERIOD = SAMPLE_RATE / 40;
-	const CARRIER = (2 * Math.PI * 1000) / SAMPLE_RATE;
-	const create = (to_value: (i: number) => number): Float32Array =>
-		Float32Array.from({ length: LENGTH }, (_, i) => to_value(i));
-
-	/**
-	 * How many dB `samples` has to come down to sound as loud as a steady 1 kHz tone,
-	 * starting from the same A-weighted level, the measure of Nagatani, Chikamori, and Aiba (2025).
-	 */
-	const to_correction = (samples: Float32Array): number => {
-		const reference = create((i) => Math.sin(CARRIER * i));
-		const to_level = (v: Float32Array): number =>
-			to_pulse_loudness(v.subarray(0, SAMPLE_RATE), SAMPLE_RATE);
-		const matched = Math.sqrt(to_level(reference) / to_level(samples));
-		return -to_decibels(
-			to_pulse_loudness_gain(
-				to_pulse_bands(
-					samples.map((v) => v * matched),
-					SAMPLE_RATE,
-					true
-				),
-				to_pulse_bands(reference, SAMPLE_RATE, true)
-			)
-		);
-	};
-
-	// the study's corrections, each reproduced to within 2 dB
-	test('a tone modulated at 40 Hz is about as loud as a steady one', () => {
-		const samples = create(
-			(i) => (0.5 + 0.5 * Math.cos((2 * Math.PI * 40 * i) / SAMPLE_RATE)) * Math.sin(CARRIER * i)
-		);
-		assert_close(to_correction(samples), 0.1, 2);
-	});
-
-	test('one cycle of a tone each period is much louder', () => {
-		const samples = create((i) => (i % PERIOD < 48 ? Math.sin(CARRIER * (i % PERIOD)) : 0));
-		assert_close(to_correction(samples), 12.5, 2);
-	});
-
-	test('a 1 ms click each period is louder still', () => {
-		const samples = create((i) => (i % PERIOD < 48 ? 1 : 0));
-		assert_close(to_correction(samples), 20.8, 2);
-	});
-
-	test('is 1 for the reference itself and for a silent sound', () => {
-		const bands = to_pulse_bands(
-			create((i) => Math.sin(CARRIER * i)),
-			SAMPLE_RATE,
-			true
-		);
-		assert_close(to_pulse_loudness_gain(bands, bands), 1, 1e-4);
-		assert.strictEqual(to_pulse_loudness_gain(new Float64Array(PULSE_BAND_COUNT), bands), 1);
-	});
-
-	test('turns a quieter copy of the reference back up by what it lost', () => {
-		const loud = to_pulse_bands(
-			create((i) => Math.sin(CARRIER * i)),
-			SAMPLE_RATE,
-			true
-		);
-		assert_close(
-			to_pulse_loudness_gain(
-				loud.map((v) => v / 4),
-				loud
-			),
-			2,
-			1e-3
-		);
 	});
 });
 
@@ -753,12 +652,39 @@ describe('to_pulse_balance_level', () => {
 describe('create_pulse_balanced_train_loop', () => {
 	test('is the train loop turned down by its balance level', () => {
 		const params = { rate: 40, pitch: 69, width: 1, waveform: 'sine' } as const;
-		const loop = create_pulse_train_loop('click', SAMPLE_RATE, params);
+		// at the default width the loop needs no leveling for its width
+		const loop = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
 		const level = to_pulse_balance_level(to_pulse_bands(loop, SAMPLE_RATE, false), SAMPLE_RATE);
 		assert.ok(level < 1);
 		assert.deepEqual(
 			create_pulse_balanced_train_loop('click', SAMPLE_RATE, params),
 			loop.map((v) => v * level)
 		);
+	});
+});
+
+describe('to_pulse_balanced_train_level', () => {
+	test('is the width level times the balance of the leveled loop', () => {
+		const params = { rate: 40, pitch: 69, width: 4, waveform: 'sine' } as const;
+		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
+		const width_level = to_pulse_train_level(raw, 'click', SAMPLE_RATE, params);
+		assert.ok(width_level !== 1);
+		const leveled = raw.map((v) => v * width_level);
+		const balance = to_pulse_balance_level(
+			to_pulse_bands(leveled, SAMPLE_RATE, false),
+			SAMPLE_RATE
+		);
+		assert_close(
+			to_pulse_balanced_train_level(raw, 'click', SAMPLE_RATE, params),
+			width_level * balance
+		);
+	});
+
+	test('leaves the loop as it is', () => {
+		const params = { rate: 40, pitch: 69, width: 4, waveform: 'sine' } as const;
+		const raw = create_pulse_raw_train_loop('click', SAMPLE_RATE, params);
+		const copy = raw.slice();
+		to_pulse_balanced_train_level(raw, 'click', SAMPLE_RATE, params);
+		assert.deepEqual(raw, copy);
 	});
 });

@@ -11,7 +11,7 @@ import {
 import {
 	create_pulse_gate_shape,
 	create_pulse_noise_samples,
-	create_pulse_swell_wave,
+	to_pulse_swell_wave,
 	create_pulse_train_samples,
 	PULSE_DUTY_LEVEL_REFERENCE,
 	PULSE_TONE_LEVEL,
@@ -22,9 +22,9 @@ import {
 	type PulseModulatedParams,
 	create_pulse_raw_train_loop,
 	to_pulse_balance_level,
-	to_pulse_bands,
-	to_pulse_train_level
+	to_pulse_balanced_train_level
 } from '#lib/pulse_render.ts';
+import { to_pulse_bands } from '#lib/pulse_loudness.ts';
 import {
 	PULSE_LOOP_LOOKAHEAD,
 	PULSE_STOP_DURATION,
@@ -443,7 +443,7 @@ describe('start_pulse', () => {
 		const [, envelope, , swing] = audio.gains;
 		const modulator = audio.oscillators[1];
 		assert.ok(envelope && swing && modulator);
-		const wave = create_pulse_swell_wave(0.5);
+		const wave = to_pulse_swell_wave(0.5);
 		assert.deepEqual(modulator.setPeriodicWave.mock.calls, [
 			[{ real: wave.real, imag: wave.imag, constraints: { disableNormalization: true } }]
 		]);
@@ -803,10 +803,7 @@ describe('start_pulse melody', () => {
 		});
 		const params = { ...pip_params, width: 2 };
 		const base = create_pulse_raw_train_loop('pip', 48000, params);
-		const width_level = to_pulse_train_level(base, 'pip', 48000, params);
-		const leveled = base.map((v) => v * width_level);
-		const level =
-			width_level * to_pulse_balance_level(to_pulse_bands(leveled, 48000, false), 48000);
+		const level = to_pulse_balanced_train_level(base, 'pip', 48000, params);
 		const buffers = new Set(audio.buffer_sources.map((note) => note.buffer!));
 		const pitches: Set<number> = new Set();
 		for (const buffer of buffers) {
