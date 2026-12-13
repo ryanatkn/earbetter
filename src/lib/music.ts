@@ -156,7 +156,7 @@ export const chromas = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as 
  *
  * @see https://wikipedia.org/wiki/Pitch_class
  */
-export const Chroma = s.one_of([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+export const Chroma = s.literals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 export type Chroma = s.Infer<typeof Chroma>; // TODO doesn't use `Flavored` because it's incompatible with indexing elsewhere
 
 /**
@@ -179,7 +179,7 @@ export const pitch_classes = [
 	'A♯',
 	'B'
 ] as const;
-export const PitchClass = s.one_of(pitch_classes);
+export const PitchClass = s.literals(pitch_classes);
 export type PitchClass = s.Infer<typeof PitchClass>;
 export const DEFAULT_PITCH_CLASS = pitch_classes[0];
 export const pitch_class_aliases: Record<PitchClass, string> = {
@@ -193,7 +193,7 @@ export const pitch_class_aliases: Record<PitchClass, string> = {
 /**
  * @see https://wikipedia.org/wiki/Octave
  */
-export const Octave = s.flavor(s.one_of([-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), 'Octave');
+export const Octave = s.flavor(s.literals([-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), 'Octave');
 export type Octave = s.Infer<typeof Octave>;
 
 /**
@@ -287,7 +287,7 @@ export const interval_short_names = Object.freeze([
 /**
  * @see https://wikipedia.org/wiki/Interval_(music)
  */
-export const IntervalShortNames = s.one_of(interval_short_names);
+export const IntervalShortNames = s.literals(interval_short_names);
 export type IntervalShortNames = s.Infer<typeof IntervalShortNames>;
 
 /**
@@ -311,7 +311,7 @@ export const interval_names = Object.freeze([
 /**
  * @see https://wikipedia.org/wiki/Interval_(music)
  */
-export const IntervalNames = s.one_of(interval_names);
+export const IntervalNames = s.literals(interval_names);
 export type IntervalNames = s.Infer<typeof IntervalNames>;
 
 /**

@@ -50,7 +50,7 @@ export const PULSE_RATE_PRESETS: ReadonlyArray<PulseRate> = Array.from(
  */
 export const pulse_sounds = ['click', 'soft_click', 'pip', 'tone', 'gated_tone', 'noise'] as const;
 
-export const PulseSound = s.one_of(pulse_sounds);
+export const PulseSound = s.literals(pulse_sounds);
 
 export type PulseSound = s.Infer<typeof PulseSound>;
 
@@ -287,7 +287,7 @@ export const DEFAULT_PULSE_SHARPNESS: PulseSharpness = 0.5; // TODO tune, the st
  */
 export const pulse_waveforms = ['sine', 'triangle', 'square', 'sawtooth'] as const;
 
-export const PulseWaveform = s.one_of(pulse_waveforms);
+export const PulseWaveform = s.literals(pulse_waveforms);
 
 export type PulseWaveform = s.Infer<typeof PulseWaveform>;
 
@@ -324,7 +324,7 @@ export const DEFAULT_PULSE_PITCH: PulsePitch = 69;
  */
 export const pulse_melodies = ['none', 'wander'] as const;
 
-export const PulseMelody = s.one_of(pulse_melodies);
+export const PulseMelody = s.literals(pulse_melodies);
 
 export type PulseMelody = s.Infer<typeof PulseMelody>;
 

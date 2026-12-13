@@ -45,6 +45,6 @@ export const SMOOTH_GAIN_TIME_CONSTANT = 0.03;
 // TODO this is `OscillatorType` excluding "custom" because it can't be used directly,
 // and we'll probably add to the type union the data for `createPeriodicWave`
 export const instruments = ['sawtooth', 'sine', 'square', 'triangle'] as const;
-export const Instrument = s.one_of(instruments);
+export const Instrument = s.literals(instruments);
 export type Instrument = s.Infer<typeof Instrument>;
 export const DEFAULT_INSTRUMENT: Instrument = 'sine';
