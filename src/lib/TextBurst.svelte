@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { random_int, random_item, random_float } from '@fuzdev/fuz_util/random.ts';
-	import { GR_2 } from '@fuzdev/fuz_util/maths.ts';
 	import { onMount } from 'svelte';
 
 	interface Props {
@@ -29,7 +28,7 @@
 		x_radius = 250,
 		y_radius = 250,
 		scale_min = 1,
-		scale_max = GR_2,
+		scale_max = 2.618033988749895, // the golden ratio squared
 		hue_rotation_min = 0,
 		hue_rotation_max = 0,
 		start_rotation_min = 0,

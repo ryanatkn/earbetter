@@ -70,7 +70,6 @@
 <svelte:window onkeydowncapture={keydown} />
 
 <!-- any key closes it too, through the window listener -->
-<!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
 	bind:this={el}
 	class="color_field"
