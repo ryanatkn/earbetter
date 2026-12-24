@@ -3,10 +3,10 @@ import { BROWSER } from 'esm-env';
 // TODO upstream to belt?
 
 /**
- * Loads `key` and falls back to `defaultValue`.
- * If `parse` is provided and throws, it removes the `key` and returns `undefined`.
+ * Loads `key` and falls back to `default_value`.
+ * If the stored value isn't valid JSON or `parse` throws, it removes the `key` and returns the default.
  * @param key - The `localStorage` key.
- * @param defaultValue - Can be a lazily called function to avoid waste.
+ * @param default_value - Can be a lazily called function to avoid waste.
  * @param parse
  */
 export const load_from_storage = <T>(

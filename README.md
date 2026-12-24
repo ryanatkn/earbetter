@@ -112,7 +112,7 @@ gro deploy
 ```
 
 To configure GitHub pages (which this repo uses) or another static host,
-customize or delete [src/static/CNAME](/src/static/CNAME).
+customize or delete [static/CNAME](/static/CNAME).
 
 ## Credits 🐢<sub>🐢</sub><sub><sub>🐢</sub></sub>
 

@@ -1,12 +1,15 @@
 # Earbetter
 
 Ear trainer and music tools (`@ryanatkn/earbetter`): a static SvelteKit site
-(adapter-static, prerendered) at earbetter.ryanatkn.com.
+(adapter-static, prerendered) at earbetter.ryanatkn.com. Server rendering is
+on only in dev (`src/routes/+layout.ts`), so a built page is an empty shell
+until its JS runs.
 
 ## Gate
 
-`gro check` runs typecheck, tests, and format. Tests live in `src/test/`,
-mirroring `src/lib/`.
+`gro check` runs typecheck, tests, and the format check. It doesn't lint or
+build unless given `--lint` or `--build`, and CI passes `--build`. Tests live
+in `src/test/`, mirroring `src/lib/`.
 
 ## Layout
 
@@ -19,9 +22,12 @@ mirroring `src/lib/`.
   an overview linking the detail in `pulse-research-sound.md` and
   `pulse-research-light.md`
 
-Settings persist to `localStorage` through `src/lib/storage.ts`, each parsed
-by a fuz_schema schema that strips unknown keys, so old saved data still
-loads.
+Settings and projects (with their realms, levels, and stats) persist to
+`localStorage` through `src/lib/storage.ts`, each parsed by a fuz_schema
+schema. A stored value that fails to parse on load is deleted, so a schema
+change that rejects old data loses it: use `s.strip_object`, which drops
+unknown keys, and give every new key a default. A nested `s.object`, like
+`Scale` in `SiteData`, still rejects unknown keys.
 
 ## Audio
 
@@ -50,17 +56,14 @@ loads.
   Everything is scheduled on the audio clock, with no timers. Train sounds
   loop a rendered buffer, and a setting change renders a new loop and
   crossfades to it in phase.
-- **Loudness balance**: every sound is turned down partway toward the
-  loudness of `tone` at its defaults, by `to_pulse_balance_level` in
-  `pulse_render.ts`, over the band-sum estimate of `pulse_loudness.ts`, which
-  is rough and fit to one study (see
+- **Loudness balance**: a sound louder than `tone` at its defaults is turned
+  down partway toward it, and a quieter one is never turned up, by
+  `to_pulse_balance_level` in `pulse_render.ts`, over the band-sum estimate of
+  `pulse_loudness.ts`, which is rough and fit to one study (see
   `docs/pulse-research-sound.md`). Trains bake it into their loop and
   modulated sounds pass through a balance gain.
 - **Melody**: the pitched sounds can wander their pitch
-  (`create_pulse_melody_walk`) while the pulses keep their timing. It's
-  scheduled a chunk of notes at a time, each chunk when a silent source ends,
-  so it runs without end and without timers. `tone` and `gated_tone` move the
-  carrier's `detune`, and `pip` plays a loop per note between pulses.
+  (`create_pulse_melody_walk`) while the pulses keep their rate and timing.
 - **Testing audio**: `src/test/pulse_test_helpers.ts` fakes the slice of
   `AudioContext` the pulse uses and records every node, so tests assert the
   graph and its scheduling without a browser.
