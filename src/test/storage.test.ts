@@ -1,6 +1,6 @@
 import { describe, test, assert, vi, beforeEach, afterEach } from 'vitest';
 
-import { load_from_storage, set_in_storage } from '#lib/storage.ts';
+import { get_storage_keys, load_from_storage, set_in_storage } from '#lib/storage.ts';
 import { create_memory_storage } from './test_helpers.ts';
 
 beforeEach(() => {
@@ -49,6 +49,35 @@ describe('load_from_storage', () => {
 	});
 });
 
+describe('load_from_storage with on_invalid', () => {
+	test('hands over the stored text and leaves the key alone', () => {
+		for (const stored of ['"text"', '{']) {
+			localStorage.setItem('k', stored);
+			const on_invalid = vi.fn();
+			assert.strictEqual(load_from_storage('k', 5, parse_number, on_invalid), 5);
+			assert.deepEqual(on_invalid.mock.calls, [[stored]]);
+			assert.strictEqual(localStorage.getItem('k'), stored);
+		}
+	});
+
+	test('is not called for a missing or valid value', () => {
+		const on_invalid = vi.fn();
+		load_from_storage('k', 5, parse_number, on_invalid);
+		localStorage.setItem('k', '7');
+		load_from_storage('k', 5, parse_number, on_invalid);
+		assert.strictEqual(on_invalid.mock.calls.length, 0);
+	});
+});
+
+describe('get_storage_keys', () => {
+	test('returns every key', () => {
+		assert.deepEqual(get_storage_keys(), []);
+		localStorage.setItem('a', '1');
+		localStorage.setItem('b', '2');
+		assert.deepEqual(get_storage_keys(), ['a', 'b']);
+	});
+});
+
 describe('set_in_storage', () => {
 	test('round-trips with load_from_storage', () => {
 		set_in_storage('k', 42);
@@ -58,6 +87,18 @@ describe('set_in_storage', () => {
 	test('stores null', () => {
 		set_in_storage('k', null);
 		assert.strictEqual(localStorage.getItem('k'), 'null');
+	});
+
+	test('logs a failed write and keeps the old value', () => {
+		set_in_storage('k', 1);
+		localStorage.setItem = () => {
+			throw Error('QuotaExceededError');
+		};
+		const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		set_in_storage('k', 2);
+		assert.strictEqual(log.mock.calls.length, 1);
+		log.mockRestore();
+		assert.strictEqual(localStorage.getItem('k'), '1');
 	});
 
 	test('removes the key for undefined', () => {

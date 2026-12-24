@@ -12,8 +12,8 @@ import {
 	LevelData,
 	type LevelId
 } from './level.svelte.ts';
-import { ProjectData, ProjectId, ProjectName } from './project.ts';
-import { load_from_storage, set_in_storage } from '../storage.ts';
+import { ProjectData, ProjectId, ProjectMetadata, ProjectName } from './project.ts';
+import { get_storage_keys, load_from_storage, set_in_storage } from '../storage.ts';
 import { RealmId, RealmData } from './realm.ts';
 import default_project_data from '../projects/default_project.ts';
 import { to_next_name } from '../entity.ts';
@@ -36,6 +36,29 @@ export const AppData = s.strip_object({
 	show_trainer_help: s.with_default(s.boolean, true)
 });
 export type AppData = s.Infer<typeof AppData>;
+
+/**
+ * A stored project that failed to parse, kept so that its data isn't lost.
+ */
+export interface UnreadableProject {
+	/**
+	 * The `localStorage` key that holds the text.
+	 */
+	key: string;
+	/**
+	 * `null` when the text doesn't hold one.
+	 */
+	name: string | null;
+	/**
+	 * The text as it was stored.
+	 */
+	text: string;
+}
+
+/**
+ * Starts the `localStorage` key of an unreadable project's text. The project's id follows it.
+ */
+const UNREADABLE_KEY_PREFIX = 'unreadable:';
 
 export const app_context = create_context<App>();
 
@@ -92,7 +115,11 @@ export class App {
 	 */
 	receive_storage(key: string | null, value: string | null): void {
 		if (key === null) return;
-		if (key === this.site_storage_key) {
+		if (key.startsWith(UNREADABLE_KEY_PREFIX)) {
+			const others = this.unreadable_projects.filter((p) => p.key !== key);
+			this.unreadable_projects =
+				value === null ? others : others.concat(to_unreadable_project(key, value));
+		} else if (key === this.site_storage_key) {
 			const parsed = parse_stored(SiteData, value);
 			if (parsed) this.#site_data = parsed;
 		} else if (key === this.storage_key) {
@@ -225,6 +252,11 @@ export class App {
 
 	project_datas: ReadonlyArray<ProjectData> = $state.raw([]); // TODO weird name
 
+	/**
+	 * The projects that failed to parse when they were loaded, in this session or an earlier one.
+	 */
+	unreadable_projects: ReadonlyArray<UnreadableProject> = $state.raw([]);
+
 	get selected_project_id(): ProjectId | null {
 		return this.app_data.selected_project_id;
 	}
@@ -293,6 +325,7 @@ export class App {
 		this.get_audio_context = get_audio_context;
 		this.storage_key = options?.storage_key ?? 'app';
 		this.site_storage_key = options?.site_storage_key ?? 'site';
+		this.unreadable_projects = load_unreadable_projects();
 		// loading assigns the private fields, so it doesn't write back what it just read
 		this.#app_data = this.load();
 		this.#site_data = load_from_storage(
@@ -318,11 +351,17 @@ export class App {
 	}
 
 	load(): AppData {
+		let rebuilt: AppData | undefined;
 		const loaded = load_from_storage(
 			this.storage_key,
 			() => s.parse_or_throw(AppData, {}),
-			(v) => s.parse_or_throw(AppData, v)
+			(v) => s.parse_or_throw(AppData, v),
+			() => {
+				// the projects are stored apart from the list, so an unreadable list loses none of them
+				rebuilt = s.parse_or_throw(AppData, { projects: this.#recover_projects() });
+			}
 		);
+		if (rebuilt) return rebuilt;
 		let ids_to_delete: Array<ProjectId> | null = null;
 		for (const p of loaded.projects) {
 			if (localStorage.getItem(p.id) === null) {
@@ -358,7 +397,14 @@ export class App {
 		// a project created this session is already loaded, so don't add it twice
 		const existing = id ? this.project_datas.find((p) => p.id === id) : undefined;
 		if (existing) return existing;
-		const loaded = id ? load_from_storage(id, null, (v) => s.parse_or_throw(ProjectData, v)) : null;
+		const loaded = id
+			? load_from_storage(
+					id,
+					null,
+					(v) => s.parse_or_throw(ProjectData, v),
+					(text) => this.#set_aside_project(id, text)
+				)
+			: null;
 		if (loaded) {
 			this.project_datas = this.project_datas.concat(loaded);
 			return loaded;
@@ -373,6 +419,49 @@ export class App {
 		const project_data = s.parse_or_throw(ProjectData, {});
 		this.create_project(project_data);
 		return project_data;
+	};
+
+	/**
+	 * Moves the text of a project that failed to parse to its own key, where nothing writes over it.
+	 * In full storage the text stays where it was.
+	 */
+	#set_aside_project(id: ProjectId, text: string): void {
+		let key = UNREADABLE_KEY_PREFIX + id;
+		while (localStorage.getItem(key) !== null) key += '_'; // an earlier text of the same project
+		// removed first, so that the move needs no room for a second copy
+		localStorage.removeItem(id);
+		try {
+			localStorage.setItem(key, text);
+		} catch {
+			localStorage.setItem(id, text);
+			key = id;
+		}
+		this.unreadable_projects = this.unreadable_projects.concat(to_unreadable_project(key, text));
+	}
+
+	/**
+	 * Finds the stored projects without the list of them, setting aside the ones that can't be listed.
+	 * A project is stored at its own id.
+	 */
+	#recover_projects(): Array<ProjectMetadata> {
+		const projects: Array<ProjectMetadata> = [];
+		for (const key of get_storage_keys()) {
+			const text = localStorage.getItem(key);
+			if (text === null || key.startsWith(UNREADABLE_KEY_PREFIX)) continue;
+			const project = parse_stored(ProjectMetadata, text);
+			if (project?.id === key) projects.push(project);
+			else if (is_project_text(key, text)) this.#set_aside_project(key, text);
+		}
+		return projects;
+	}
+
+	/**
+	 * Deletes the kept text of an unreadable project.
+	 * @param key - the text's `localStorage` key
+	 */
+	remove_unreadable_project = (key: string): void => {
+		set_in_storage(key, undefined);
+		this.unreadable_projects = this.unreadable_projects.filter((p) => p.key !== key);
 	};
 
 	select_project = (id: ProjectId | null): void => {
@@ -757,5 +846,35 @@ const parse_stored = <T extends s.Schema>(schema: T, value: string | null): s.In
 		return parsed.ok ? parsed.value : null;
 	} catch {
 		return null;
+	}
+};
+
+const to_unreadable_project = (key: string, text: string): UnreadableProject => {
+	const name = parse_json(text)?.name;
+	return { key, name: typeof name === 'string' && name ? name : null, text };
+};
+
+const load_unreadable_projects = (): Array<UnreadableProject> =>
+	get_storage_keys()
+		.filter((key) => key.startsWith(UNREADABLE_KEY_PREFIX))
+		.map((key) => to_unreadable_project(key, localStorage.getItem(key) ?? ''));
+
+/**
+ * Whether the text at `key` looks like a project's, though it doesn't parse as one:
+ * it holds its own key as its `id`, or isn't JSON and is at a key like `create_project_id` makes.
+ */
+const is_project_text = (key: string, text: string): boolean => {
+	const json = parse_json(text);
+	return json === undefined ? /^\d+$/.test(key) : json?.id === key;
+};
+
+/**
+ * Returns `undefined` when the text isn't JSON.
+ */
+const parse_json = (text: string): any => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
 	}
 };

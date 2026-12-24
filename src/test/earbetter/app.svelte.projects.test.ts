@@ -130,8 +130,9 @@ describe('persistence', () => {
 	});
 
 	// regression: the unparseable project stayed listed after being replaced
-	test('replaces a corrupt selected project', () => {
-		localStorage.setItem('corrupt', '{"realms": "not an array"}');
+	test('sets aside a corrupt selected project and replaces it', () => {
+		const text = '{"id": "corrupt", "name": "c", "realms": "not an array"}';
+		localStorage.setItem('corrupt', text);
 		localStorage.setItem(
 			TEST_STORAGE_KEY,
 			JSON.stringify(
@@ -149,9 +150,89 @@ describe('persistence', () => {
 			[app.selected_project_data.id]
 		);
 		assert.strictEqual(localStorage.getItem('corrupt'), null);
+		const unreadable = [{ key: 'unreadable:corrupt', name: 'c', text }];
+		assert.deepEqual(app.unreadable_projects, unreadable);
+
+		// a later session still has it, until it's deleted
+		const next = create_app();
+		assert.deepEqual(next.unreadable_projects, unreadable);
+		next.remove_unreadable_project('unreadable:corrupt');
+		assert.deepEqual(next.unreadable_projects, []);
+		assert.deepEqual(create_app().unreadable_projects, []);
 	});
 
-	test('resets corrupt app data', () => {
+	test('sets aside a project whose text is not JSON', () => {
+		const app = create_app();
+		const other = app.create_project(s.parse_or_throw(ProjectData, {}));
+		localStorage.setItem(other.id, '{"name": "cut sho');
+		const next = create_app();
+		assert.deepEqual(next.unreadable_projects, [
+			{ key: `unreadable:${other.id}`, name: null, text: '{"name": "cut sho' }
+		]);
+	});
+
+	test('rebuilds unreadable app data from the stored projects', () => {
+		const first = create_app();
+		const other = first.create_project(s.parse_or_throw(ProjectData, { name: 'other' }));
+		localStorage.setItem(TEST_STORAGE_KEY, '{"projects": 5}');
+		const app = create_app();
+		assert.deepEqual(
+			app.app_data.projects.map((p) => p.id).sort(),
+			[first.project_datas[0]!.id, other.id].sort()
+		);
+		assert.ok(app.selected_project_data);
+		assert.deepEqual(app.unreadable_projects, []);
+		assert.deepEqual(read_stored(TEST_STORAGE_KEY), app.app_data);
+	});
+
+	test('sets aside the unlistable projects when it rebuilds the app data', () => {
+		const texts = { 123: '{"id": "123", "name": ""}', 456: '{"id": "456", "name": "cut' };
+		for (const [id, text] of Object.entries(texts)) localStorage.setItem(id, text);
+		localStorage.setItem('other', '{"id": "not its key"}');
+		localStorage.setItem(TEST_STORAGE_KEY, '{"projects": 5}');
+		const app = create_app();
+		assert.deepEqual(app.unreadable_projects, [
+			{ key: 'unreadable:123', name: null, text: texts[123] },
+			{ key: 'unreadable:456', name: null, text: texts[456] }
+		]);
+		assert.strictEqual(localStorage.getItem('123'), null);
+		assert.strictEqual(localStorage.getItem('other'), '{"id": "not its key"}');
+	});
+
+	test('keeps each unreadable text of a project', () => {
+		const app = create_app();
+		const { id } = app.create_project(s.parse_or_throw(ProjectData, {}));
+		localStorage.setItem(id, '{"first');
+		assert.strictEqual(create_app().unreadable_projects.length, 1);
+		// a repaired copy was imported with the same id, and then broke too
+		create_app().create_project(s.parse_or_throw(ProjectData, { id }));
+		localStorage.setItem(id, '{"second');
+		assert.deepEqual(
+			create_app().unreadable_projects.map((p) => p.text),
+			['{"first', '{"second']
+		);
+	});
+
+	test('keeps an unreadable project in full storage, and still starts', () => {
+		const app = create_app();
+		const { id } = app.create_project(s.parse_or_throw(ProjectData, {}));
+		const text = '{"name": "cut';
+		localStorage.setItem(id, text);
+		const set_item = localStorage.setItem.bind(localStorage);
+		localStorage.setItem = (key, value) => {
+			if (key !== id) throw Error('QuotaExceededError');
+			set_item(key, value);
+		};
+		const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const next = create_app();
+		assert.isAbove(log.mock.calls.length, 0);
+		log.mockRestore();
+		assert.ok(next.selected_project_data);
+		assert.deepEqual(next.unreadable_projects, [{ key: id, name: null, text }]);
+		assert.strictEqual(localStorage.getItem(id), text);
+	});
+
+	test('resets unreadable app data when no project is stored', () => {
 		localStorage.setItem(TEST_STORAGE_KEY, '{"projects": 5}');
 		const app = create_app();
 		assert.strictEqual(app.project_datas.length, 1);

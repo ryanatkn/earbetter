@@ -74,3 +74,15 @@ test('ignores unloaded projects, cleared storage, and invalid values', () => {
 	assert.strictEqual(app.project_datas, before);
 	assert.strictEqual(app.site_data, site_data);
 });
+
+test('follows the unreadable projects of another tab', () => {
+	const app = create_app();
+	const key = 'unreadable:123';
+	app.receive_storage(key, '{"name": "broken"}');
+	const expected = [{ key, name: 'broken', text: '{"name": "broken"}' }];
+	assert.deepEqual(app.unreadable_projects, expected);
+	app.receive_storage(key, '{"name": "broken"}');
+	assert.deepEqual(app.unreadable_projects, expected);
+	app.receive_storage(key, null);
+	assert.deepEqual(app.unreadable_projects, []);
+});

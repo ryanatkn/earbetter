@@ -24,8 +24,11 @@ in `src/test/`, mirroring `src/lib/`.
 
 Settings and projects (with their realms, levels, and stats) persist to
 `localStorage` through `src/lib/storage.ts`, each parsed by a fuz_schema
-schema. A stored value that fails to parse on load is deleted, so a schema
-change that rejects old data loses it: use `s.strip_object`, which drops
+schema. A stored value that fails to parse on load is deleted, with two
+exceptions: a project's text moves to its own key, and the trainer page offers
+a copy (`UnreadableProjects.svelte`); and the list of projects is rebuilt from
+the stored ones. A schema change that rejects old data still
+takes the project away from its player: use `s.strip_object`, which drops
 unknown keys, and give every new key a default. A nested `s.object`, like
 `Scale` in `SiteData`, still rejects unknown keys.
 

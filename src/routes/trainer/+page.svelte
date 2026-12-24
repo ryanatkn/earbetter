@@ -5,6 +5,7 @@
 	import Header from '#routes/Header.svelte';
 	import Footer from '#routes/Footer.svelte';
 	import LevelMap from '#lib/earbetter/LevelMap.svelte';
+	import UnreadableProjects from '#lib/earbetter/UnreadableProjects.svelte';
 	import BackButton from '#routes/BackButton.svelte';
 </script>
 
@@ -15,6 +16,7 @@
 <main>
 	<BackButton onclick={() => goto(resolve('/'))} />
 	<Header />
+	<UnreadableProjects />
 	<LevelMap />
 	<div class="box"><Footer /></div>
 </main>
