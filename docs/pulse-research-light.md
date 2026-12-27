@@ -1,9 +1,10 @@
 # Pulse research: light
 
-The pulse page has no light. These are notes for if it gets one: whether it's
-safe, whether a monitor can show it, what the studies used, and whether it does
-what's hoped. The [overview](pulse-research.md) has what the studies measure,
-the cautions, and what each entry's "read", "abstract", and other tags mean.
+The pulse page has no flashing light. These are notes for if it gets one:
+whether it's safe, whether a monitor can show it, what the studies used, and
+whether it does what's hoped. The [overview](pulse-research.md) has what the
+studies measure, the cautions, and what each entry's "read", "abstract", and
+other tags mean.
 
 In short: a full-screen 40 Hz flash is a recognized seizure risk and fails
 WCAG by design, so a light would need a warning and an opt-in, and a smaller

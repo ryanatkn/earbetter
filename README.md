@@ -58,7 +58,7 @@ so we get the benefit having a lot of static content without needing a server.
 I'm open to input but I'm hesitant to operate any kind of service or add non-static dependencies --
 for now, you're invited to post your exported data in a
 [discussion](https://github.com/ryanatkn/earbetter/discussions)
-following the [default example](src/lib//projects/default_project.ts).
+following the [default example](src/lib/projects/default_project.ts).
 
 For more please see the GitHub [discussions](https://github.com/ryanatkn/earbetter/discussions)
 and [issues](https://github.com/ryanatkn/earbetter/issues).

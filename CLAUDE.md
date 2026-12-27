@@ -20,7 +20,8 @@ in `src/test/`, mirroring `src/lib/`.
 - `src/lib/` — shared audio, MIDI, music theory, and the piano and pulse tools
 - `docs/pulse-research.md` — the studies behind the pulse page's defaults:
   an overview linking the detail in `pulse-research-sound.md` and
-  `pulse-research-light.md`
+  `pulse-research-light.md`. The pulse page and the main menu link to the
+  overview by its GitHub URL, so a move or rename updates both
 
 Settings and projects (with their realms, levels, and stats) persist to
 `localStorage` through `src/lib/storage.ts`, each parsed by a fuz_schema
