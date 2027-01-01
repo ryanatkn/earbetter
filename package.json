@@ -43,7 +43,7 @@
     "#routes/*": "./src/routes/*"
   },
   "engines": {
-    "node": ">=24.14"
+    "node": ">=26.15"
   },
   "devDependencies": {
     "@fuzdev/blake3-wasm": "^0.2.1",
