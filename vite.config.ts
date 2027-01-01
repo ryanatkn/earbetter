@@ -13,7 +13,6 @@ export default defineConfig(({ mode }) => ({
 		sveltekit({
 			preprocess: [vitePreprocess()],
 			compilerOptions: { runes: true },
-			inspector: true,
 			adapter: adapter(),
 			paths: { relative: false }, // use root-absolute paths for SSR path comparison: https://svelte.dev/docs/kit/configuration#paths
 			csp: {
